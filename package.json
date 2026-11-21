@@ -1,0 +1,71 @@
+{
+  "name": "magpie-fingerprint-lab",
+  "version": "0.1.0",
+  "description": "在 magpie 里对供应商做模型指纹检测：检测记录、定时检测、信任看板、趋势对比、客户端预设。Model fingerprint detection for magpie providers, powered by lm-detector.",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "serve.mjs",
+    "lib",
+    "page",
+    "ui",
+    "vendor",
+    "docs",
+    "LICENSE",
+    "README.md",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "scripts": {
+    "start": "node serve.mjs"
+  },
+  "engines": {
+    "magpie": ">=0.1.1340"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-page",
+    "magpie-plugin",
+    "llm",
+    "fingerprint",
+    "model-detection"
+  ],
+  "license": "MIT",
+  "magpie": {
+    "name": "模型指纹检测",
+    "summary": {
+      "en": "Fingerprint the models behind your magpie providers: history, scheduled checks, a trust board, trends, and Claude Code / Codex client presets.",
+      "zh": "检测 magpie 供应商背后到底是哪个模型：检测记录、定时检测、信任看板、趋势对比，以及 Claude Code / Codex 客户端预设。"
+    },
+    "page": {
+      "title": "Fingerprint Lab",
+      "titles": {
+        "en": "Fingerprint Lab",
+        "zh": "模型指纹检测",
+        "zh-TW": "模型指紋檢測"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 3497,
+        "option": "port"
+      }
+    },
+    "actions": [
+      {
+        "id": "detect",
+        "menu": "provider",
+        "title": "Fingerprint",
+        "titles": {
+          "zh": "指纹检测",
+          "zh-TW": "指紋檢測"
+        }
+      }
+    ],
+    "options": {
+      "port": 3497
+    },
+    "permissions": [],
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTQiIGZpbGw9IiMxMTEyMTIiLz48ZyBzdHJva2U9IiM4YjljZmYiIHN0cm9rZS1saW5lY2FwPSJidXR0Ij48cGF0aCBkPSJNMTQgMjB2MjQiIHN0cm9rZS13aWR0aD0iMS41Ii8+PHBhdGggZD0iTTIwIDE2djMyIiBzdHJva2Utd2lkdGg9IjMiLz48cGF0aCBkPSJNMjYgMjJ2MjAiIHN0cm9rZS13aWR0aD0iMS41Ii8+PHBhdGggZD0iTTMyIDEydjQwIiBzdHJva2Utd2lkdGg9IjUiLz48cGF0aCBkPSJNMzggMTh2MjgiIHN0cm9rZS13aWR0aD0iMyIvPjxwYXRoIGQ9Ik00NCAyNHYxNiIgc3Ryb2tlLXdpZHRoPSIxLjUiLz48cGF0aCBkPSJNNTAgMjB2MjQiIHN0cm9rZS13aWR0aD0iMyIvPjwvZz48L3N2Zz4="
+  }
+}

@@ -1,0 +1,672 @@
+// 检测：目标 + 配置 + 三张样本卡 + 结果。草稿状态留在模块里，切走再回来不丢。
+import { add, h, icon, mount as fill } from "../dom.js";
+import { t } from "../i18n.js";
+import { api } from "../api.js";
+import { state, on, emit, setRun, isActive, providerById, presetById, upsert } from "../store.js";
+import { DEFAULT_CONFIG, normalizeConfig, configSummary, relTime, validSamples, overridesFor, fmtPct, sampleStatus, isLiveStatus, runKeyLabel,
+  groupById, groupLabel, routingLabel, memberUsable, memberWhyNot, memberLabel, skipReason, protocolIssueOf } from "../format.js";
+import { button, combobox, select, segmented, field, tabs, toast, toastError, promptDialog, empty, statusBadge, verdictBadge, keyControl } from "../components/ui.js";
+import { configForm } from "../components/config.js";
+import { applyProviders, requestPrompts } from "../actions.js";
+import { sampleCard } from "../components/sample.js";
+import { resultPanel } from "../components/result.js";
+
+const draft = {
+  inited: false,
+  targets: [],
+  presetId: "",
+  config: { ...DEFAULT_CONFIG },
+  challenges: [],
+  promptEdits: new Map(),
+  loadingPrompts: false,
+  dispatching: false,
+  pendingSlots: new Set(),
+  batch: null, // { batchId, runIds }
+  skipped: [], // 上一次开始时被跳过的路由组成员：[{ groupId, ref, reason }]
+  selected: null,
+  round: null, // null = 跟随最新一轮
+  folded: false, // 配置面板是否收起
+};
+
+const findProvider = (id) => state.providers.find((p) => p.id === id || (id && p.magpieId === id)) || null;
+
+function defaultTarget(providerId, model) {
+  const provider = findProvider(providerId) || state.providers.find((p) => !p.off) || state.providers[0] || null;
+  return { providerId: provider?.id || "", keyId: "", model: model ?? provider?.models?.[0]?.id ?? "" };
+}
+
+// 路由组目标：{ kind: "group", groupId, refs: [勾选的成员 ref] }。默认勾上能测、且组内没关的成员。
+const isGroupTarget = (target) => target?.kind === "group";
+function defaultGroupTarget(groupId, onlyRef) {
+  const group = groupById(groupId) || state.groups.find((item) => !item.off) || state.groups[0] || null;
+  const refs = (group?.members || []).filter((member) => memberUsable(member) && (onlyRef ? member.ref === onlyRef : !member.off)).map((member) => member.ref);
+  return { kind: "group", groupId: group?.id || "", refs };
+}
+
+function initDraft() {
+  if (draft.inited) return;
+  draft.inited = true;
+  const preset = presetById(state.settings.defaultPresetId) || state.presets[0] || null;
+  draft.presetId = preset?.id || "";
+  draft.config = normalizeConfig(preset?.config);
+  draft.targets = [defaultTarget(state.params.provider)];
+  adoptActive();
+}
+
+// 页面刷新或重连后，把还在跑的检测接回来。
+function adoptActive() {
+  if (draft.batch) return;
+  const active = [...state.runs.values()].filter(isActive);
+  if (!active.length) return;
+  const newest = active.reduce((a, b) => ((b.createdAt || 0) > (a.createdAt || 0) ? b : a));
+  const group = newest.batchId ? active.filter((run) => run.batchId === newest.batchId) : [newest];
+  draft.batch = { batchId: newest.batchId || newest.id, runIds: group.map((run) => run.id) };
+  draft.selected = group[0].id;
+  draft.round = null;
+}
+
+/** 其他视图（看板体检、定时“立即运行”）把一批检测交给检测页显示。 */
+export function adoptBatch(runs, batchId, { openDetect = false } = {}) {
+  const list = (runs || []).filter((run) => run && run.id);
+  if (!list.length) return;
+  // POST 的响应是这条检测最早的快照。很快就结束的检测（比如上游直接回 429），
+  // 事件流里的“已结束”可能比这个响应先到：已经有了就不要用旧快照盖回去。
+  for (const run of list) if (!state.runs.has(run.id)) setRun(run);
+  draft.batch = { batchId: batchId || list[0].batchId || list[0].id, runIds: list.map((run) => run.id), revealSelected: true };
+  draft.promptEdits = new Map();
+  draft.selected = list[0].id;
+  draft.round = null;
+  if (openDetect) location.hash = "#/detect";
+}
+
+/** 从看板 / 记录跳过来时预填目标。 */
+export function prefillTarget(providerId, model) {
+  initDraft();
+  draft.targets = [defaultTarget(providerId, model || undefined)];
+  draft.selected = null;
+  draft.batch = null;
+}
+
+/** 预填一个路由组（可只勾其中一个成员）。 */
+export function prefillGroup(groupId, memberRef) {
+  initDraft();
+  if (!groupById(groupId)) return;
+  draft.targets = [defaultGroupTarget(groupId, memberRef || undefined)];
+  draft.selected = null;
+  draft.batch = null;
+}
+
+function diff(config, base) {
+  const out = {};
+  for (const key of Object.keys(config)) if (config[key] !== base[key]) out[key] = config[key];
+  return out;
+}
+
+function configPatch() {
+  // 只发相对预设改过的字段：显式 config 的优先级高于覆盖规则，全量发会让规则失效。
+  // 和预设里存的原值比：旧预设的 effort 是空串或五档之外的值时，这里会带上 medium。
+  const preset = presetById(draft.presetId);
+  if (!preset) return { ...draft.config };
+  return diff(draft.config, { ...DEFAULT_CONFIG, effort: "", ...preset.config });
+}
+
+// “已修改”看的是用户有没有动过：和归一化后的预设比。
+const isDirty = () => {
+  const preset = presetById(draft.presetId);
+  return Boolean(preset) && Object.keys(diff(draft.config, normalizeConfig(preset.config))).length > 0;
+};
+
+function currentRound(run) {
+  const rounds = run?.rounds || [];
+  let at = 0;
+  rounds.forEach((round, index) => {
+    if ((round.samples || []).some(Boolean)) at = index;
+  });
+  return at;
+}
+
+export function mount(root, route) {
+  initDraft();
+  const wantProvider = route.query.get("provider");
+  const wantGroup = route.query.get("group");
+  if (wantGroup) {
+    prefillGroup(wantGroup, route.query.get("member") || undefined);
+    history.replaceState(null, "", "#/detect");
+  } else if (wantProvider) {
+    prefillTarget(wantProvider, route.query.get("model") || undefined);
+    history.replaceState(null, "", "#/detect");
+  }
+  adoptActive();
+
+  const offs = [];
+  const run = () => (draft.selected ? state.runs.get(draft.selected) || null : null);
+  const batchRuns = () => (draft.batch ? draft.batch.runIds.map((id) => state.runs.get(id)).filter(Boolean) : []);
+  const running = () => batchRuns().some(isActive);
+  const roundOf = (current) => draft.round ?? currentRound(current);
+  const promptKey = (current, round) => `${current.id}:${round}`;
+  const slotKey = (current, round, index) => `${current?.id || "draft"}:${round}:${index}`;
+  const processing = (current, round, index) => Boolean(isActive(current) && (!current.rounds?.[round]
+    || isLiveStatus(sampleStatus(current.rounds[round].samples?.[index]))));
+  const slots = [0, 1, 2];
+  function canEdit(index = null, current = run(), round = roundOf(current)) {
+    return !draft.dispatching && !draft.loadingPrompts && !state.engineError && (index === null ? slots : [index]).every((slot) =>
+      !processing(current, round, slot) && !draft.pendingSlots.has(slotKey(current, round, slot)));
+  }
+  function shownPrompts(current, round) {
+    const originals = current?.rounds?.[round]?.challenges || draft.challenges;
+    const edits = current && draft.promptEdits.get(promptKey(current, round));
+    return [0, 1, 2].map((index) => edits?.[index] ?? originals[index] ?? null);
+  }
+
+  /* ── 目标 ── */
+  const targetRows = h("div", { class: "stack" });
+  const targetNote = h("div", {});
+  const syncInfo = h("span", { class: "small faint" });
+  const syncBtn = button(t("detect.sync"), { icon: "refresh", sm: true, onClick: async () => {
+    const result = await api.syncProviders();
+    if (!applyProviders(result)) emit("providers");
+    toast(t("detect.synced", { a: result?.added ?? 0, u: result?.updated ?? 0, r: result?.removed ?? 0 }), "ok");
+  } });
+  const addBtn = button(t("detect.addTarget"), { icon: "plus", sm: true, variant: "ghost", onClick: () => {
+    const last = draft.targets[draft.targets.length - 1];
+    draft.targets.push(defaultTarget(last?.providerId));
+    renderTargets();
+  } });
+  const targetPanel = h("section", { class: "panel", "aria-label": t("detect.target") },
+    h("div", { class: "panel-head" }, h("h2", { class: "panel-title", text: t("detect.target") }), h("span", { class: "grow" }), syncInfo, syncBtn),
+    h("div", { class: "panel-body" }, targetRows, h("div", { class: "row wrap" }, addBtn), targetNote));
+
+  let groupEstimates = []; // 各路由组目标的“请求数估算”重画函数
+  function renderTargets() {
+    const stamps = state.providers.map((p) => p.syncedAt).filter(Boolean);
+    syncInfo.textContent = stamps.length ? t("detect.lastSync", { when: relTime(Math.max(...stamps.map(Number).filter(Number.isFinite), 0) || stamps[0]) }) : "";
+    groupEstimates = [];
+    if (!state.providers.length && !state.groups.length) {
+      fill(targetRows, empty(t("detect.noProviders"), h("div", { class: "row" },
+        h("a", { class: "btn", href: "#/settings/providers" }, h("span", { text: t("detect.addProvider") })))));
+      addBtn.hidden = true;
+      targetNote.replaceChildren();
+      paintActions();
+      return;
+    }
+    addBtn.hidden = false;
+    // 供应商 / 路由组被删掉后，草稿里指向它的目标换成默认的；路由组里已经不存在的成员从勾选里去掉。
+    draft.targets = draft.targets.map((target) => {
+      if (isGroupTarget(target)) {
+        const group = groupById(target.groupId);
+        if (!group) return state.groups.length ? defaultGroupTarget() : defaultTarget();
+        const usable = new Set(group.members.filter(memberUsable).map((member) => member.ref));
+        target.refs = target.refs.filter((ref) => usable.has(ref));
+        return target;
+      }
+      return providerById(target.providerId) ? target : state.providers.length ? defaultTarget() : defaultGroupTarget();
+    });
+    fill(targetRows, draft.targets.map((target, index) => targetBlock(target, index)));
+    const hits = draft.targets.reduce((n, target) => n + (isGroupTarget(target) ? 0 : overridesFor(state.overrides, target.providerId, target.model).length), 0);
+    fill(targetNote, hits ? h("p", { class: "note" }, t("detect.overrideNote", { n: hits }), " ", h("a", { href: "#/settings/presets", text: t("detect.overrideLink") })) : null);
+    paintActions();
+  }
+
+  // 每个目标一块：开头是 供应商 / 路由组 的小开关（有路由组时才出现）。
+  function targetBlock(target, index) {
+    const group = isGroupTarget(target);
+    const typeField = state.groups.length && state.providers.length ? field(t("detect.targetType"), segmented({
+      value: group ? "group" : "provider",
+      options: [{ value: "provider", label: t("detect.provider") }, { value: "group", label: t("group.term") }],
+      onChange: (value) => {
+        draft.targets[index] = value === "group" ? defaultGroupTarget() : defaultTarget();
+        renderTargets();
+      },
+    })) : null;
+    typeField?.classList.add("type");
+    const removeBtn = draft.targets.length > 1
+      ? button("", { icon: "x", sm: true, variant: "ghost", title: t("detect.removeTarget"), onClick: () => {
+        draft.targets.splice(index, 1);
+        renderTargets();
+      } })
+      : null;
+    return group ? groupBlock(target, index, typeField, removeBtn) : providerBlock(target, typeField, removeBtn);
+  }
+
+  function providerBlock(target, typeField, removeBtn) {
+    const provider = providerById(target.providerId);
+    const gateway = provider?.kind === "gateway";
+    const keyBox = keyControl({ provider, value: target.keyId, onChange: (id) => {
+      target.keyId = id;
+    } });
+    const providerBox = combobox({
+      value: target.providerId, placeholder: t("detect.pickProvider"), emptyText: t("detect.noMatch"),
+      options: () => state.providers.map((p) => ({
+        value: p.id, label: p.name || p.id, sub: t("detect.modelCount", { n: p.models?.length || 0 }),
+        // “已停用”只可能是手动添加的供应商自己的开关：magpie 里停用的供应商服务端已经不列出来了。
+        chips: [{ text: t(p.kind === "gateway" ? "kind.gateway" : "kind.key"), cls: p.kind === "gateway" ? "" : "accent" }, p.off && p.source === "manual" ? { text: t("common.off"), cls: "off" } : null].filter(Boolean),
+      })),
+      onChange: (id) => {
+        const next = providerById(id);
+        target.providerId = id;
+        target.keyId = "";
+        target.model = next?.models?.[0]?.id || "";
+        renderTargets();
+      },
+    });
+    const modelBox = combobox({
+      value: target.model, free: true, mono: true, placeholder: t("detect.pickModel"), emptyText: t("detect.noModels"),
+      options: () => (providerById(target.providerId)?.models || []).map((m) => ({ value: m.id, label: m.id, sub: m.name && m.name !== m.id ? m.name : "" })),
+      onChange: (id) => {
+        target.model = id;
+        renderTargets();
+      },
+    });
+    // 供应商 · 密钥 · 模型。密钥一栏：多把可选、一把只读、网关没有这一栏。
+    const modelField = field(t("detect.model"), modelBox, gateway ? t("detect.gatewayHint") : "");
+    modelField.classList.add("wide");
+    return h("div", { class: "target" }, h("div", { class: "target-row" },
+      typeField, field(t("detect.provider"), providerBox), keyBox.el ? field(t("detect.key"), keyBox.el) : null, modelField, removeBtn));
+  }
+
+  // 路由组：选组，然后是成员清单（勾哪些测哪些）。每个成员用它在组里指定的密钥直连，各出一个结论。
+  function groupBlock(target, index, typeField, removeBtn) {
+    const group = groupById(target.groupId);
+    const picker = select({
+      aria: t("group.pick"), value: target.groupId,
+      options: state.groups.map((item) => ({ value: item.id, label: item.off ? `${groupLabel(item)}（${t("group.off")}）` : groupLabel(item) })),
+      onChange: (id) => {
+        draft.targets[index] = defaultGroupTarget(id);
+        renderTargets();
+      },
+    });
+    const pickerField = field(t("group.term"), picker);
+    pickerField.classList.add("wide");
+    const estimate = h("p", { class: "note mono" });
+    const paintEstimate = () => {
+      const rounds = draft.config.rounds || 1;
+      estimate.textContent = target.refs.length ? t("group.estimate", { n: target.refs.length, rounds, total: target.refs.length * rounds * 3 }) : t("group.needMember");
+    };
+    groupEstimates.push(paintEstimate);
+    const members = h("div", { class: "member-list", role: "group", "aria-label": t("group.members") }, (group?.members || []).map((member) => {
+      const usable = memberUsable(member);
+      const box = h("input", { type: "checkbox", class: "check", checked: usable && target.refs.includes(member.ref), disabled: !usable });
+      box.addEventListener("change", () => {
+        target.refs = box.checked ? [...new Set([...target.refs, member.ref])] : target.refs.filter((ref) => ref !== member.ref);
+        paintEstimate();
+        paintActions();
+      });
+      return h("label", { class: `member-row${member.off ? " off" : ""}${usable ? "" : " disabled"}` }, box,
+        h("span", { class: "name ellipsis", text: member.providerName || member.providerId || "?" }),
+        h("span", { class: "mono ellipsis grow", text: member.model }),
+        h("span", { class: "mono faint nowrap", text: member.keyHint || t("group.keyAuto") }),
+        member.off ? h("span", { class: "chip off", text: t("group.memberOff") }) : null,
+        usable ? null : h("span", { class: "chip off", text: memberWhyNot(member) }));
+    }));
+    paintEstimate();
+    return h("div", { class: "target" },
+      h("div", { class: "target-row" }, typeField, pickerField, removeBtn),
+      h("div", { class: "target-extra" }, members, h("p", { class: "note", text: t("group.explain") }), estimate));
+  }
+
+  /* ── 配置 ── */
+  const dirtyChip = h("span", { class: "chip", text: t("detect.modified"), hidden: true });
+  const presetSlot = h("div", { class: "grow" });
+  const form = configForm({
+    value: draft.config,
+    onChange: (next) => {
+      draft.config = next;
+      dirtyChip.hidden = !isDirty();
+      paintFold();
+      // 轮数变了，路由组的请求数估算跟着变。
+      for (const repaint of groupEstimates) repaint();
+    },
+  });
+  function renderPresetPicker() {
+    const options = state.presets.map((p) => ({ value: p.id, label: p.name }));
+    if (!presetById(draft.presetId)) options.unshift({ value: "", label: t("detect.customConfig") });
+    fill(presetSlot, select({
+      aria: t("detect.preset"), value: presetById(draft.presetId) ? draft.presetId : "", options,
+      onChange: (id) => {
+        const preset = presetById(id);
+        if (!preset) return;
+        draft.presetId = id;
+        draft.config = normalizeConfig(preset.config);
+        form.set(draft.config);
+        dirtyChip.hidden = true;
+        renderPresetPicker();
+        paintFold();
+      },
+    }));
+    dirtyChip.hidden = !isDirty();
+  }
+  const saveAsBtn = button(t("detect.saveAs"), { sm: true, variant: "ghost", onClick: async () => {
+    const name = await promptDialog({ title: t("detect.saveAs"), label: t("preset.name"), placeholder: t("preset.name.placeholder") });
+    if (!name) return;
+    const created = await api.createPreset({ name, config: draft.config });
+    const preset = created?.preset || created;
+    if (preset?.id) {
+      upsert(state.presets, preset);
+      draft.presetId = preset.id;
+      emit("presets");
+      toast(t("preset.saved"), "ok");
+    }
+  } });
+  const configBody = h("div", { class: "panel-body" }, form);
+  const configSummaryEl = h("div", { class: "cfg-summary" });
+  const foldBtn = button(t("common.collapse"), { sm: true, variant: "ghost", icon: "down", cls: "fold", onClick: () => {
+    draft.folded = !draft.folded;
+    paintFold();
+  } });
+  function paintFold() {
+    configBody.hidden = draft.folded;
+    configSummaryEl.hidden = !draft.folded;
+    configSummaryEl.textContent = configSummary(draft.config);
+    foldBtn.setAttribute("aria-expanded", draft.folded ? "false" : "true");
+    foldBtn.querySelector("span").textContent = draft.folded ? t("common.expand") : t("common.collapse");
+  }
+  presetSlot.className = "";
+  const configPanel = h("section", { class: "panel", "aria-label": t("detect.config") },
+    h("div", { class: "panel-head wrap" }, h("h2", { class: "panel-title", text: t("detect.config") }),
+      presetSlot, dirtyChip, h("span", { class: "grow" }), saveAsBtn,
+      h("a", { class: "btn btn-ghost btn-sm", href: "#/settings/presets", text: t("detect.managePresets") }), foldBtn),
+    configSummaryEl, configBody);
+
+  /* ── 操作栏 ── */
+  const progress = h("span", { class: "progress", role: "status" });
+  const startBtn = button(t("detect.start"), { variant: "primary", icon: "play", onClick: () => start() });
+  const shuffleBtn = button(t("detect.shuffle"), { icon: "refresh", onClick: () => replacePrompts() });
+  const stopBtn = button(t("detect.stop"), { icon: "stop", onClick: async () => {
+    const active = batchRuns().filter(isActive);
+    const results = await Promise.allSettled(active.map((item) => api.cancelRun(item.id)));
+    for (const [index, result] of results.entries()) {
+      if (result.status === "fulfilled" && result.value?.id && state.runs.get(result.value.id) === active[index]) setRun(result.value);
+      else if (result.status === "rejected") toastError(result.reason);
+    }
+  } });
+  const actionbar = h("div", { class: "actionbar" }, startBtn, shuffleBtn, stopBtn, progress);
+  const engineBanner = state.engineError
+    ? h("div", { class: "banner-line error", role: "alert" }, icon("warn", 14), h("span", { class: "grow" }, t("detect.engineDown"), " ", h("span", { class: "mono small", text: state.engineError })))
+    : null;
+
+  function paintActions() {
+    const busy = running();
+    const ready = draft.targets.length > 0 && draft.targets.every((target) => (isGroupTarget(target) ? target.groupId && target.refs.length > 0 : target.providerId && target.model));
+    startBtn.disabled = !ready || !canEdit() || batchRuns().some((item) => isActive(item) && item.id !== draft.selected);
+    shuffleBtn.disabled = !canEdit();
+    stopBtn.disabled = !busy;
+    for (const card of cards) card.refreshActions();
+    const list = batchRuns();
+    const current = run();
+    if (!current) {
+      progress.textContent = "";
+    } else if (list.length > 1) {
+      const done = list.filter((item) => !isActive(item)).length;
+      progress.textContent = t("detect.progress.batch", { done, n: list.length });
+    } else if (isActive(current)) {
+      const { valid, total } = validSamples(current);
+      const rounds = current.config?.rounds || current.rounds?.length || 1;
+      progress.textContent = t("detect.progress.run", { r: currentRound(current) + 1, n: rounds, valid, total: Math.max(total, rounds * 3) });
+    } else {
+      progress.textContent = t(`run.status.${current.status}`);
+    }
+  }
+
+  async function start(sampleIndex = null) {
+    if (!canEdit(sampleIndex)) return;
+    const targets = [];
+    for (const target of draft.targets) {
+      if (isGroupTarget(target)) {
+        if (!target.groupId || !target.refs.length) continue;
+        // 路由组：把勾选的成员明说出来；勾了组内已关闭的成员就带上 includeOff。
+        const includeOff = (groupById(target.groupId)?.members || []).some((member) => member.off && target.refs.includes(member.ref));
+        targets.push({ groupId: target.groupId, members: [...target.refs], ...(includeOff ? { includeOff: true } : {}) });
+      } else if (target.providerId && target.model) {
+        targets.push({ providerId: target.providerId, model: target.model, ...(target.keyId ? { keyId: target.keyId } : {}) });
+      }
+    }
+    if (!targets.length) {
+      toast(t("detect.needTarget"), "error");
+      return;
+    }
+    const body = { targets, config: configPatch(), origin: "manual" };
+    if (sampleIndex !== null) body.sampleIndex = sampleIndex;
+    if (presetById(draft.presetId)) body.presetId = draft.presetId;
+    else body.config = { ...draft.config };
+    const prompts = shownPrompts(run(), roundOf(run()));
+    if (prompts.every(Boolean)) body.challenges = prompts;
+    draft.dispatching = true;
+    paintActions();
+    try {
+      const result = await api.startRuns(body);
+      const runs = result?.runs || [];
+      draft.skipped = Array.isArray(result?.skipped) ? result.skipped : [];
+      paintSkipped();
+      if (!runs.length) throw new Error(t("detect.startFailed"));
+      draft.challenges = body.challenges || [];
+      adoptBatch(runs, result.batchId);
+    } finally {
+      draft.dispatching = false;
+      emit("prompts");
+    }
+    // 开始后收起配置，把样本卡让到眼前。
+    draft.folded = true;
+    paintFold();
+    paintAll();
+    if (isActive(run())) cardsEl.scrollIntoView({ block: "nearest", behavior: "auto" });
+  }
+
+  /* ── 批量进度 ── */
+  const batchBody = h("tbody", {});
+  const batchPanel = h("section", { class: "table-wrap batch", hidden: true, "aria-label": t("detect.batch") },
+    h("table", { class: "tbl" },
+      h("thead", {}, h("tr", {}, h("th", { text: t("col.target") }), h("th", { text: t("col.status") }), h("th", { class: "num", text: t("col.validSamples") }), h("th", { text: t("col.verdict") }), h("th", { text: t("col.top") }))),
+      batchBody));
+
+  // 被跳过的路由组成员：一条可以关掉的提示。
+  const skipNotice = h("div", {});
+  function paintSkipped() {
+    if (!draft.skipped.length) {
+      skipNotice.replaceChildren();
+      return;
+    }
+    const lines = draft.skipped.map((item) => {
+      const group = groupById(item.groupId);
+      const member = group?.members.find((entry) => entry.ref === item.ref);
+      return `${group?.name || item.groupId} · ${member ? memberLabel(member) : item.ref}（${skipReason(item.reason)}）`;
+    });
+    fill(skipNotice, h("div", { class: "banner-line", role: "status", style: "align-items:flex-start" }, icon("warn", 14),
+      h("div", { class: "grow stack gap-4" }, h("span", { text: t("group.skipped", { n: draft.skipped.length }) }),
+        lines.map((line) => h("span", { class: "mono small muted", text: line }))),
+      button("", { icon: "x", sm: true, variant: "ghost", title: t("common.close"), onClick: () => {
+        draft.skipped = [];
+        paintSkipped();
+      } })));
+  }
+
+  function paintBatch() {
+    // 供应商目标在前；路由组的成员按组排在一起，上面加一行组名。
+    const all = batchRuns();
+    const list = [...all.filter((item) => !item.group?.id), ...all.filter((item) => item.group?.id)];
+    batchPanel.hidden = list.length < 2;
+    if (list.length < 2) return;
+    let lastGroup = null;
+    fill(batchBody, list.flatMap((item) => {
+      const out = [];
+      const groupId = item.group?.id || null;
+      if (groupId && groupId !== lastGroup) {
+        const group = groupById(groupId);
+        out.push(h("tr", { class: "batch-group" }, h("td", { colSpan: 5, text: [t("group.heading", { name: item.group.name || group?.name || groupId }), routingLabel(group?.routing)].filter(Boolean).join(" · ") })));
+      }
+      lastGroup = groupId;
+      out.push(batchRow(item));
+      return out;
+    }));
+  }
+
+  function batchRow(item) {
+      const { valid, total } = validSamples(item);
+      const liveCount = (item.rounds || []).flatMap((r) => r.samples || []).filter((s) => s && isLiveStatus(sampleStatus(s))).reduce((n, s) => n + (s.count || 0), 0);
+      const row = h("tr", { class: "clickable", tabIndex: 0, "aria-selected": item.id === draft.selected ? "true" : "false" },
+        h("td", {}, h("span", { text: item.target?.providerName || "" }), h("span", { class: "faint", text: " · " }), h("span", { class: "mono", text: item.target?.model || "" }),
+          runKeyLabel(item) || item.group ? h("span", { class: "mono small faint", text: `  ${runKeyLabel(item) || t("group.keyAuto")}` }) : null),
+        h("td", {}, statusBadge(item.status, t(`run.status.${item.status}`))),
+        h("td", { class: "num", text: `${valid}/${total}${liveCount ? ` · ${liveCount}` : ""}` }),
+        h("td", {}, item.verdict?.verdict ? verdictBadge(item.verdict.verdict, protocolIssueOf(item) ? t("result.protocolBadge") : item.verdict.label) : h("span", { class: "faint", text: "—" })),
+        h("td", {}, item.verdict?.top ? h("span", {}, item.verdict.top.display_name || item.verdict.top.model, h("span", { class: "mono faint", text: item.verdict.probability !== null && item.verdict.probability !== undefined ? `  ${fmtPct(item.verdict.probability)}` : "" })) : h("span", { class: "faint", text: "—" })));
+      const pick = () => {
+        draft.selected = item.id;
+        draft.batch.revealSelected = true;
+        draft.round = null;
+        paintAll();
+      };
+      row.addEventListener("click", pick);
+      row.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          pick();
+        }
+      });
+      return row;
+  }
+
+  /* ── 样本卡 ── */
+  const roundSlot = h("div", {});
+  let roundCount = 0;
+  const actions = {
+    canSwap: (index) => canEdit(index) && shownPrompts(run(), roundOf(run())).every(Boolean),
+    canResample: (index) => canEdit(index) && (Boolean(run()?.rounds?.[roundOf(run())]) || (!startBtn.disabled && shownPrompts(run(), roundOf(run())).every(Boolean))),
+    swapPrompt: (index) => replacePrompts(index),
+    resample: async (index) => {
+      const current = run();
+      if (!actions.canResample(index)) return;
+      const round = roundOf(current);
+      if (!current?.rounds?.[round]) return start(index);
+      const edits = draft.promptEdits.get(promptKey(current, round));
+      const challenge = edits?.[index];
+      const key = slotKey(current, round, index);
+      draft.pendingSlots.add(key);
+      paintActions();
+      try {
+        const updated = await api.resample(current.id, { round, index, ...(challenge ? { challenge } : {}) });
+        if (updated?.id && state.runs.get(current.id) === current) setRun(updated);
+      } finally {
+        draft.pendingSlots.delete(key);
+        emit("prompts");
+      }
+    },
+  };
+  const wrap = (fn) => (index) => fn(index).catch(toastError);
+  actions.swapPrompt = wrap(actions.swapPrompt);
+  actions.resample = wrap(actions.resample);
+  const cards = [0, 1, 2].map((index) => sampleCard({ index, actions }));
+  const cardsEl = h("div", { class: "cards" }, cards);
+  const challengeError = h("div", {});
+
+  const result = resultPanel({
+    onVerify: async (item) => {
+      const updated = await api.verify(item.id);
+      if (updated?.id) setRun(updated);
+    },
+  });
+
+  function paintRun() {
+    const current = run();
+    const rounds = current?.rounds || [];
+    const count = current ? Math.max(rounds.length, 1) : 0;
+    const at = current ? Math.min(draft.round ?? currentRound(current), Math.max(0, rounds.length - 1)) : 0;
+    if (count > 1) {
+      if (count !== roundCount) {
+        fill(roundSlot, tabs({
+          label: t("result.rounds"), value: at,
+          items: rounds.map((_, i) => ({ id: i, label: t("result.round.n", { n: i + 1 }) })),
+          onChange: (next) => {
+            draft.round = next;
+            paintRun();
+            paintActions();
+          },
+        }));
+      } else roundSlot.firstChild?.set?.(at);
+    } else roundSlot.replaceChildren();
+    roundCount = count;
+    const round = rounds[at];
+    const shown = shownPrompts(current, at);
+    const edits = current && draft.promptEdits.get(promptKey(current, at));
+    const unsent = (index) => Boolean(edits?.[index]);
+    cards.forEach((card, index) => {
+      if (edits?.[index] && edits[index].id === round?.challenges?.[index]?.id) delete edits[index];
+      card.update({ challenge: shown[index], sample: unsent(index) ? null : round?.samples?.[index] || null });
+    });
+    const visible = slots.some(unsent) ? null : current;
+    result.update(visible, { revealNew: draft.batch?.revealSelected });
+    if (visible && draft.batch) draft.batch.revealSelected = false;
+  }
+
+  async function replacePrompts(index = null, current = run()) {
+    if (!canEdit(index, current) || (index !== null && !actions.canSwap(index))) return;
+    const round = current ? roundOf(current) : 0;
+    const edits = draft.promptEdits;
+    const shown = shownPrompts(current, round);
+    const key = slotKey(current, round, index);
+    if (index === null) draft.loadingPrompts = true;
+    else draft.pendingSlots.add(key);
+    paintActions();
+    try {
+      const list = await requestPrompts(shown, index);
+      const latest = current ? state.runs.get(current.id) : run();
+      if ((index === null ? slots : [index]).some((slot) => processing(latest, round, slot))) return;
+      if (current) {
+        const key = promptKey(current, round);
+        const changes = edits.get(key) || [];
+        if (index !== null) changes[index] = list[0];
+        edits.set(key, index === null ? list : changes);
+      } else if (index === null) draft.challenges = list;
+      else draft.challenges[index] = list[0];
+      challengeError.replaceChildren();
+    } catch (error) {
+      fill(challengeError, h("div", { class: "banner-line error", role: "alert" }, icon("warn", 14),
+        h("span", { class: "grow", text: `${t("detect.challengeFailed")}：${error.message || error}` }),
+        button(t("common.retry"), { sm: true, onClick: () => replacePrompts(index) })));
+    } finally {
+      if (index === null) draft.loadingPrompts = false;
+      else draft.pendingSlots.delete(key);
+      emit("prompts");
+    }
+  }
+
+  function paintAll() {
+    paintBatch();
+    paintRun();
+    paintActions();
+  }
+
+  offs.push(on("run", (item) => {
+    if (!draft.batch) {
+      adoptActive();
+      if (draft.batch) paintAll();
+      return;
+    }
+    if (!draft.batch.runIds.includes(item.id)) {
+      paintActions();
+      return;
+    }
+    paintBatch();
+    if (item.id === draft.selected) paintRun();
+    paintActions();
+  }));
+  offs.push(on("providers", renderTargets));
+  offs.push(on("prompts", paintAll));
+  offs.push(on("presets", renderPresetPicker));
+  offs.push(on("overrides", renderTargets));
+
+  if (engineBanner) add(root, engineBanner);
+  add(root, 
+    h("div", { class: "detect-top" }, targetPanel, configPanel),
+    actionbar, challengeError, skipNotice, batchPanel, roundSlot, cardsEl, result);
+
+  renderTargets();
+  renderPresetPicker();
+  paintFold();
+  paintSkipped();
+  paintAll();
+  if (!state.engineError && !run() && !shownPrompts(null, 0).every(Boolean)) replacePrompts();
+
+  return () => {
+    for (const off of offs) off();
+  };
+}

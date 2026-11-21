@@ -1,0 +1,114 @@
+// 检测配置表单：检测页和预设编辑共用。value 是完整的 Preset.config。
+// 提示词语言不在这里：提示词永远随机语言，界面不发送 lang。
+import { h } from "../dom.js";
+import { t } from "../i18n.js";
+import { state } from "../store.js";
+import { DEFAULT_CONFIG, EFFORTS, normalizeConfig } from "../format.js";
+import { segmented, toggle, field } from "./ui.js";
+
+export function configForm({ value, onChange }) {
+  let config = normalizeConfig(value);
+  const change = (patch) => {
+    config = { ...config, ...patch };
+    paint();
+    onChange?.(config);
+  };
+
+  const api = segmented({
+    value: config.api, onChange: (v) => change({ api: v }),
+    options: [
+      { value: "auto", label: t("api.auto") },
+      { value: "chat_completions", label: "Chat Completions" },
+      { value: "responses", label: "Responses" },
+      { value: "messages", label: "Messages" },
+    ],
+  });
+  const apiField = field(t("cfg.api"), api, "");
+
+  const builtinClients = ["standard", "claude-code", "codex"];
+  const extraClients = (state.clients || []).filter((client) => !builtinClients.includes(client.id));
+  const client = segmented({
+    value: config.client, onChange: (v) => change({ client: v }),
+    options: [
+      { value: "standard", label: t("client.standard") },
+      { value: "claude-code", label: "Claude Code" },
+      { value: "codex", label: "Codex" },
+      ...extraClients.map((item) => ({ value: item.id, label: item.name || item.id })),
+      { value: "match", label: t("client.match") },
+    ],
+  });
+  const mode = segmented({
+    value: config.clientMode, onChange: (v) => change({ clientMode: v }), label: t("cfg.clientMode"),
+    options: [{ value: "lite", label: "lite", title: t("cfg.clientMode.lite") }, { value: "full", label: "full", title: t("cfg.clientMode.full") }],
+  });
+  const clientField = field(t("cfg.client"), h("div", { class: "row wrap" }, client, mode), t("cfg.client.note"));
+  // field() 把 aria-labelledby 挂在了外层 div 上，分段控件自己也要有名字。
+  client.setAttribute("aria-label", t("cfg.client"));
+
+  // 推理强度：固定五档，默认 medium。
+  const effort = segmented({
+    value: config.effort, onChange: (v) => change({ effort: v }),
+    options: EFFORTS.map((level) => ({ value: level, label: level })),
+  });
+  effort.classList.add("mono");
+  const effortField = field(t("cfg.effort"), effort, t("cfg.effort.hint"));
+
+  const tier = segmented({
+    value: config.serviceTier, onChange: (v) => change({ serviceTier: v }),
+    options: [{ value: "flex", label: "Flex" }, { value: "default", label: t("cfg.tier.default") }, { value: "fast", label: "Fast" }, { value: "ultrafast", label: "Ultrafast" }],
+  });
+  const tierField = field(t("cfg.tier"), tier, "");
+
+  const rounds = segmented({
+    value: config.rounds, onChange: (v) => change({ rounds: v }),
+    options: [1, 2, 3, 4, 5].map((n) => ({ value: n, label: String(n) })),
+  });
+  const roundsField = field(t("cfg.rounds"), rounds, "");
+
+  const timeout = h("input", { class: "input input-num mono", type: "number", min: 5, max: 3600, step: 5, value: String(config.timeoutSec ?? 120) });
+  timeout.addEventListener("change", () => {
+    const seconds = Math.round(Number(timeout.value));
+    if (Number.isFinite(seconds) && seconds >= 5 && seconds <= 3600) change({ timeoutSec: seconds });
+    else timeout.value = String(config.timeoutSec);
+  });
+  const timeoutField = field(t("cfg.timeout"), timeout, t("cfg.timeout.hint"));
+
+  const stream = toggle({ label: t("cfg.stream"), hint: t("cfg.stream.hint"), checked: config.stream, onChange: (v) => change({ stream: v }) });
+  const parallel = toggle({ label: t("cfg.parallel"), hint: t("cfg.parallel.hint"), checked: config.parallel, onChange: (v) => change({ parallel: v }) });
+  const lenient = toggle({ label: t("cfg.lenient"), hint: t("cfg.lenient.hint"), checked: config.lenient, onChange: (v) => change({ lenient: v }) });
+  const autoVerify = toggle({ label: t("cfg.autoVerify"), hint: t("cfg.autoVerify.hint"), checked: config.autoVerify, onChange: (v) => change({ autoVerify: v }) });
+
+  function paint() {
+    api.set(config.api);
+    client.set(config.client);
+    mode.set(config.clientMode);
+    mode.hidden = config.client === "standard";
+    effort.set(config.effort);
+    tier.set(config.serviceTier);
+    rounds.set(config.rounds);
+    if (document.activeElement !== timeout) timeout.value = String(config.timeoutSec ?? DEFAULT_CONFIG.timeoutSec);
+    stream.set(config.stream);
+    parallel.set(config.parallel);
+    lenient.set(config.lenient);
+    autoVerify.set(config.autoVerify);
+    apiField.setHint(t(`cfg.api.hint.${config.api}`));
+    tierField.setHint(config.serviceTier === "default" ? t("cfg.tier.hint.default") : t("cfg.tier.hint.set", { v: config.serviceTier }));
+    roundsField.setHint(t("cfg.rounds.hint", { n: config.rounds * 3 }));
+  }
+
+  const el = h("div", { class: "stack gap-16" },
+    // 两栏：左 = 接口协议 / 客户端方式 / 推理强度；右 = 服务等级 / 检测轮数 / 超时。窄了就按这个顺序叠成一栏。
+    h("div", { class: "cfg-cols" },
+      h("div", { class: "cfg-col" }, apiField, clientField, effortField),
+      h("div", { class: "cfg-col" }, tierField, roundsField, timeoutField)),
+    h("hr", { class: "divider" }),
+    h("div", { class: "cfg-toggles four" }, stream, parallel, lenient, autoVerify));
+
+  el.set = (next) => {
+    config = normalizeConfig(next);
+    paint();
+  };
+  el.get = () => ({ ...config });
+  paint();
+  return el;
+}
