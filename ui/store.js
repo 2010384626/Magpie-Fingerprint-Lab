@@ -18,6 +18,7 @@ export const state = {
   magpie: { gateway: "", reachable: false },
   sdk: { current: "", source: null },
   standalone: false,
+  exportDefaultDir: "", // 服务端给的默认导出目录（电脑的“下载”文件夹）
   engineError: "",
   bankBusy: false, // 正在检查 / 更新参考库（流动小条换成扫光）
   runs: new Map(), // id → Run（进行中的、和这次会话里打开过的）

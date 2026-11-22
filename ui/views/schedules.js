@@ -1,6 +1,6 @@
 // 定时检测：列表 + 新建 / 编辑对话框。
 import { add, h, mount as fill } from "../dom.js";
-import { t } from "../i18n.js";
+import { t, presetName } from "../i18n.js";
 import { api } from "../api.js";
 import { state, on, providerById, presetById } from "../store.js";
 import { applyItem, removeItem, setList } from "../actions.js";
@@ -221,7 +221,7 @@ function openEditor(existing) {
           paintTargets();
         } }))),
       field(t("detect.preset"), select({
-        value: draft.presetId, options: state.presets.map((p) => ({ value: p.id, label: p.name })),
+        value: draft.presetId, options: state.presets.map((p) => ({ value: p.id, label: presetName(p.name) })),
         onChange: (id) => {
           draft.presetId = id;
           paintCost();
@@ -327,7 +327,7 @@ export function mount(root) {
         h("div", { class: "main" },
           enable,
           h("span", {}, targetsSummary(schedule.targets)),
-          h("span", {}, h("span", { class: "chip", text: preset?.name || t("sched.presetGone") }), " ", h("span", { class: "mono", text: bits.join(" · ") })),
+          h("span", {}, h("span", { class: "chip", text: preset ? presetName(preset.name) : t("sched.presetGone") }), " ", h("span", { class: "mono", text: bits.join(" · ") })),
           h("span", { class: "row wrap" },
             h("span", { text: `${t("sched.last")} ${schedule.lastRunAt ? relTime(schedule.lastRunAt) : t("sched.never")}`, title: schedule.lastRunAt ? fmtTime(schedule.lastRunAt, { seconds: true }) : "" }),
             statusEl(schedule), skippedEl(schedule),

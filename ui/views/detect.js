@@ -1,15 +1,15 @@
 // 检测：目标 + 配置 + 三张样本卡 + 结果。草稿状态留在模块里，切走再回来不丢。
 import { add, h, icon, mount as fill } from "../dom.js";
-import { t } from "../i18n.js";
+import { t, presetName } from "../i18n.js";
 import { api } from "../api.js";
 import { state, on, emit, setRun, isActive, providerById, presetById, upsert } from "../store.js";
 import { DEFAULT_CONFIG, normalizeConfig, configSummary, relTime, validSamples, overridesFor, fmtPct, sampleStatus, isLiveStatus, runKeyLabel,
   groupById, groupLabel, routingLabel, memberUsable, memberWhyNot, memberLabel, skipReason, protocolIssueOf } from "../format.js";
-import { button, combobox, select, segmented, field, tabs, toast, toastError, promptDialog, empty, statusBadge, verdictBadge, keyControl } from "../components/ui.js";
+import { button, combobox, select, segmented, field, tabs, toggle, toast, toastError, promptDialog, empty, statusBadge, verdictBadge, keyControl } from "../components/ui.js";
 import { configForm } from "../components/config.js";
 import { applyProviders, requestPrompts } from "../actions.js";
 import { sampleCard } from "../components/sample.js";
-import { resultPanel } from "../components/result.js";
+import { resultPanel, glideTo } from "../components/result.js";
 
 const draft = {
   inited: false,
@@ -21,7 +21,11 @@ const draft = {
   loadingPrompts: false,
   dispatching: false,
   pendingSlots: new Set(),
-  batch: null, // { batchId, runIds }
+  batch: null, // { batchId, runIds, revealSelected, revealed: Set<runId> 已经滚到过结果的检测 }
+  checkup: null, // 从看板发起的体检：{ name, n }。此时“开始检测”重测这批体检目标，退出体检后才回到上面的检测目标
+  sharePrompts: true, // 多个目标时是否共用同一组提示词
+  dismissed: new Set(), // 退出体检时丢下的批次：它们停下来之前还算“在跑”，不要再接回来
+  scrollToActions: false, // 从看板 / 定时交过来时：进入检测页后滚到操作栏
   skipped: [], // 上一次开始时被跳过的路由组成员：[{ groupId, ref, reason }]
   selected: null,
   round: null, // null = 跟随最新一轮
@@ -56,13 +60,21 @@ function initDraft() {
 // 页面刷新或重连后，把还在跑的检测接回来。
 function adoptActive() {
   if (draft.batch) return;
-  const active = [...state.runs.values()].filter(isActive);
+  const active = [...state.runs.values()].filter((run) => isActive(run) && !draft.dismissed.has(run.batchId || run.id));
   if (!active.length) return;
   const newest = active.reduce((a, b) => ((b.createdAt || 0) > (a.createdAt || 0) ? b : a));
   const group = newest.batchId ? active.filter((run) => run.batchId === newest.batchId) : [newest];
-  draft.batch = { batchId: newest.batchId || newest.id, runIds: group.map((run) => run.id) };
+  draft.batch = { batchId: newest.batchId || newest.id, runIds: group.map((run) => run.id), revealed: new Set() };
+  draft.checkup = checkupOf(group);
   draft.selected = group[0].id;
   draft.round = null;
+}
+
+// 一批检测是不是体检：是的话记下名字和数量，给体检提示条用。
+function checkupOf(runs) {
+  if (!runs.length || !runs.every((run) => run.origin === "checkup")) return null;
+  const first = runs[0];
+  return { name: first.group?.name || first.target?.providerName || "", n: runs.length };
 }
 
 /** 其他视图（看板体检、定时“立即运行”）把一批检测交给检测页显示。 */
@@ -72,11 +84,16 @@ export function adoptBatch(runs, batchId, { openDetect = false } = {}) {
   // POST 的响应是这条检测最早的快照。很快就结束的检测（比如上游直接回 429），
   // 事件流里的“已结束”可能比这个响应先到：已经有了就不要用旧快照盖回去。
   for (const run of list) if (!state.runs.has(run.id)) setRun(run);
-  draft.batch = { batchId: batchId || list[0].batchId || list[0].id, runIds: list.map((run) => run.id), revealSelected: true };
+  draft.batch = { batchId: batchId || list[0].batchId || list[0].id, runIds: list.map((run) => run.id), revealSelected: true, revealed: new Set() };
+  draft.checkup = checkupOf(list);
   draft.promptEdits = new Map();
   draft.selected = list[0].id;
   draft.round = null;
-  if (openDetect) location.hash = "#/detect";
+  if (openDetect) {
+    // 不管检测配置收起还是展开，进来后都把“开始检测 / 换一组提示词 / 停止”这一栏滚到顶上，直接看到检测在进行。
+    draft.scrollToActions = true;
+    location.hash = "#/detect";
+  }
 }
 
 /** 从看板 / 记录跳过来时预填目标。 */
@@ -85,6 +102,7 @@ export function prefillTarget(providerId, model) {
   draft.targets = [defaultTarget(providerId, model || undefined)];
   draft.selected = null;
   draft.batch = null;
+  draft.checkup = null;
 }
 
 /** 预填一个路由组（可只勾其中一个成员）。 */
@@ -94,6 +112,7 @@ export function prefillGroup(groupId, memberRef) {
   draft.targets = [defaultGroupTarget(groupId, memberRef || undefined)];
   draft.selected = null;
   draft.batch = null;
+  draft.checkup = null;
 }
 
 function diff(config, base) {
@@ -172,9 +191,18 @@ export function mount(root, route) {
     draft.targets.push(defaultTarget(last?.providerId));
     renderTargets();
   } });
+  // 多个目标时才出现：所有目标共用一组提示词（默认开）。
+  const shareToggle = toggle({ label: t("detect.sharePrompts"), hint: t("detect.sharePrompts.hint"), checked: draft.sharePrompts, onChange: (value) => {
+    draft.sharePrompts = value;
+  } });
+  shareToggle.classList.add("share-toggle");
+  const targetCount = () => draft.targets.reduce((n, target) => n + (isGroupTarget(target) ? target.refs.length : 1), 0);
+  const paintShare = () => {
+    shareToggle.hidden = targetCount() < 2;
+  };
   const targetPanel = h("section", { class: "panel", "aria-label": t("detect.target") },
     h("div", { class: "panel-head" }, h("h2", { class: "panel-title", text: t("detect.target") }), h("span", { class: "grow" }), syncInfo, syncBtn),
-    h("div", { class: "panel-body" }, targetRows, h("div", { class: "row wrap" }, addBtn), targetNote));
+    h("div", { class: "panel-body" }, targetRows, h("div", { class: "row wrap" }, addBtn), shareToggle, targetNote));
 
   let groupEstimates = []; // 各路由组目标的“请求数估算”重画函数
   function renderTargets() {
@@ -204,6 +232,7 @@ export function mount(root, route) {
     fill(targetRows, draft.targets.map((target, index) => targetBlock(target, index)));
     const hits = draft.targets.reduce((n, target) => n + (isGroupTarget(target) ? 0 : overridesFor(state.overrides, target.providerId, target.model).length), 0);
     fill(targetNote, hits ? h("p", { class: "note" }, t("detect.overrideNote", { n: hits }), " ", h("a", { href: "#/settings/presets", text: t("detect.overrideLink") })) : null);
+    paintShare();
     paintActions();
   }
 
@@ -289,6 +318,7 @@ export function mount(root, route) {
       box.addEventListener("change", () => {
         target.refs = box.checked ? [...new Set([...target.refs, member.ref])] : target.refs.filter((ref) => ref !== member.ref);
         paintEstimate();
+        paintShare();
         paintActions();
       });
       return h("label", { class: `member-row${member.off ? " off" : ""}${usable ? "" : " disabled"}` }, box,
@@ -318,7 +348,7 @@ export function mount(root, route) {
     },
   });
   function renderPresetPicker() {
-    const options = state.presets.map((p) => ({ value: p.id, label: p.name }));
+    const options = state.presets.map((p) => ({ value: p.id, label: presetName(p.name) }));
     if (!presetById(draft.presetId)) options.unshift({ value: "", label: t("detect.customConfig") });
     fill(presetSlot, select({
       aria: t("detect.preset"), value: presetById(draft.presetId) ? draft.presetId : "", options,
@@ -371,15 +401,53 @@ export function mount(root, route) {
   const progress = h("span", { class: "progress", role: "status" });
   const startBtn = button(t("detect.start"), { variant: "primary", icon: "play", onClick: () => start() });
   const shuffleBtn = button(t("detect.shuffle"), { icon: "refresh", onClick: () => replacePrompts() });
+  // 停止 / 继续是同一个按钮：有检测在跑时是“停止”；停下后变成“继续”，续用完整的样本，其余按原提示词重新请求。
+  const stoppedRuns = () => (running() ? [] : batchRuns().filter((item) => item.status === "cancelled"));
+  let stopMode = "";
   const stopBtn = button(t("detect.stop"), { icon: "stop", onClick: async () => {
-    const active = batchRuns().filter(isActive);
-    const results = await Promise.allSettled(active.map((item) => api.cancelRun(item.id)));
+    const resume = stopMode === "resume";
+    const list = resume ? stoppedRuns() : batchRuns().filter(isActive);
+    if (resume && draft.batch) draft.batch.revealSelected = !draft.batch.revealed?.has(draft.selected);
+    const results = await Promise.allSettled(list.map((item) => (resume ? api.resumeRun(item.id) : api.cancelRun(item.id))));
     for (const [index, result] of results.entries()) {
-      if (result.status === "fulfilled" && result.value?.id && state.runs.get(result.value.id) === active[index]) setRun(result.value);
+      if (result.status === "fulfilled" && result.value?.id && state.runs.get(result.value.id) === list[index]) setRun(result.value);
       else if (result.status === "rejected") toastError(result.reason);
     }
+    paintActions();
   } });
+  function paintStop() {
+    const mode = !running() && stoppedRuns().length ? "resume" : "stop";
+    stopBtn.disabled = mode === "stop" && !running();
+    if (mode === stopMode) return;
+    stopMode = mode;
+    stopBtn.replaceChildren(icon(mode === "resume" ? "play" : "stop", 16), h("span", { text: t(mode === "resume" ? "detect.resume" : "detect.stop") }));
+  }
   const actionbar = h("div", { class: "actionbar" }, startBtn, shuffleBtn, stopBtn, progress);
+
+  /* ── 体检提示条 ── */
+  const checkupText = h("span", { class: "grow" });
+  // 退出体检：还在跑的体检先停掉（已完成的留在记录里），清掉样本上方的体检目标表，再换一组新提示词。
+  const exitBtn = button(t("checkup.exit"), { sm: true, variant: "ghost", cls: "text-btn", onClick: async () => {
+    const active = batchRuns().filter(isActive);
+    const results = await Promise.allSettled(active.map((item) => api.cancelRun(item.id)));
+    for (const result of results) if (result.status === "rejected") toastError(result.reason);
+    if (draft.batch) draft.dismissed.add(draft.batch.batchId);
+    draft.checkup = null;
+    draft.batch = null;
+    draft.selected = null;
+    draft.round = null;
+    draft.promptEdits = new Map();
+    paintCheckup();
+    paintAll();
+    if (!state.engineError) replacePrompts();
+  } });
+  const checkupStrip = h("div", { class: "banner-line checkup-strip", role: "status", hidden: true }, icon("board", 14), checkupText, exitBtn);
+  function paintCheckup() {
+    checkupStrip.hidden = !draft.checkup;
+    if (!draft.checkup) return;
+    checkupText.replaceChildren(h("span", { text: t("checkup.active", { n: draft.checkup.n }) }),
+      draft.checkup.name ? h("span", { class: "faint", text: ` · ${draft.checkup.name}` }) : null);
+  }
   const engineBanner = state.engineError
     ? h("div", { class: "banner-line error", role: "alert" }, icon("warn", 14), h("span", { class: "grow" }, t("detect.engineDown"), " ", h("span", { class: "mono small", text: state.engineError })))
     : null;
@@ -389,15 +457,17 @@ export function mount(root, route) {
     const ready = draft.targets.length > 0 && draft.targets.every((target) => (isGroupTarget(target) ? target.groupId && target.refs.length > 0 : target.providerId && target.model));
     startBtn.disabled = !ready || !canEdit() || batchRuns().some((item) => isActive(item) && item.id !== draft.selected);
     shuffleBtn.disabled = !canEdit();
-    stopBtn.disabled = !busy;
+    paintStop();
+    paintCheckup();
     for (const card of cards) card.refreshActions();
     const list = batchRuns();
     const current = run();
     if (!current) {
       progress.textContent = "";
     } else if (list.length > 1) {
-      const done = list.filter((item) => !isActive(item)).length;
-      progress.textContent = t("detect.progress.batch", { done, n: list.length });
+      const done = list.filter((item) => !isActive(item) && item.status !== "cancelled").length;
+      const text = t("detect.progress.batch", { done, n: list.length });
+      progress.textContent = stoppedRuns().length ? `${t("run.status.cancelled")} · ${text}` : text;
     } else if (isActive(current)) {
       const { valid, total } = validSamples(current);
       const rounds = current.config?.rounds || current.rounds?.length || 1;
@@ -407,8 +477,30 @@ export function mount(root, route) {
     }
   }
 
+  // 体检中（还没退出）点“开始检测”：对同一批体检目标从头重测，用这批体检的预设。
+  async function restartCheckup() {
+    const list = batchRuns();
+    const targets = list.map((item) => ({ providerId: item.target.providerId, model: item.target.model, ...(item.target.keyId ? { keyId: item.target.keyId } : {}) }));
+    const presetId = list.find((item) => item.presetId)?.presetId;
+    draft.dispatching = true;
+    paintActions();
+    try {
+      const result = await api.startRuns({ targets, origin: "checkup", ...(presetId ? { presetId } : {}) });
+      const runs = result?.runs || [];
+      if (!runs.length) throw new Error(t("detect.startFailed"));
+      const name = draft.checkup?.name;
+      adoptBatch(runs, result.batchId);
+      if (draft.checkup && name) draft.checkup.name = name;
+    } finally {
+      draft.dispatching = false;
+      emit("prompts");
+    }
+    paintAll();
+  }
+
   async function start(sampleIndex = null) {
     if (!canEdit(sampleIndex)) return;
+    if (draft.checkup && sampleIndex === null && batchRuns().length) return restartCheckup();
     const targets = [];
     for (const target of draft.targets) {
       if (isGroupTarget(target)) {
@@ -425,6 +517,7 @@ export function mount(root, route) {
       return;
     }
     const body = { targets, config: configPatch(), origin: "manual" };
+    if (!draft.sharePrompts && targetCount() > 1) body.sharePrompts = false;
     if (sampleIndex !== null) body.sampleIndex = sampleIndex;
     if (presetById(draft.presetId)) body.presetId = draft.presetId;
     else body.config = { ...draft.config };
@@ -479,12 +572,31 @@ export function mount(root, route) {
       } })));
   }
 
+  // 批量表按检测 id 复用行节点，只改有变化的单元格。流式输出时每秒会收到几十次更新，
+  // 整表重建会把鼠标按下时的那一行换掉，点击丢失、焦点也跟着丢。
+  const batchRows = new Map(); // run id → { el, update(item) }
+  let batchLayout = "";
   function paintBatch() {
     // 供应商目标在前；路由组的成员按组排在一起，上面加一行组名。
     const all = batchRuns();
     const list = [...all.filter((item) => !item.group?.id), ...all.filter((item) => item.group?.id)];
     batchPanel.hidden = list.length < 2;
-    if (list.length < 2) return;
+    if (list.length < 2) {
+      batchRows.clear();
+      batchLayout = "";
+      batchBody.replaceChildren();
+      return;
+    }
+    const layout = list.map((item) => `${item.group?.id || ""}/${item.id}`).join("|");
+    for (const item of list) {
+      let row = batchRows.get(item.id);
+      if (!row) batchRows.set(item.id, (row = batchRow(item.id)));
+      row.update(item);
+    }
+    if (layout === batchLayout) return;
+    batchLayout = layout;
+    const keep = new Set(list.map((item) => item.id));
+    for (const id of [...batchRows.keys()]) if (!keep.has(id)) batchRows.delete(id);
     let lastGroup = null;
     fill(batchBody, list.flatMap((item) => {
       const out = [];
@@ -494,35 +606,66 @@ export function mount(root, route) {
         out.push(h("tr", { class: "batch-group" }, h("td", { colSpan: 5, text: [t("group.heading", { name: item.group.name || group?.name || groupId }), routingLabel(group?.routing)].filter(Boolean).join(" · ") })));
       }
       lastGroup = groupId;
-      out.push(batchRow(item));
+      out.push(batchRows.get(item.id).el);
       return out;
     }));
   }
 
-  function batchRow(item) {
+  function batchRow(id) {
+    const cells = [0, 1, 2, 3, 4].map((index) => h("td", index === 2 ? { class: "num" } : {}));
+    const el = h("tr", { class: "clickable", tabIndex: 0, "aria-selected": "false" }, cells);
+    const last = ["", "", "", "", ""];
+    // 每格先算一个指纹，和上次一样就不碰 DOM。
+    const set = (index, key, build) => {
+      if (last[index] === key) return;
+      last[index] = key;
+      const next = build();
+      if (typeof next === "string") cells[index].textContent = next;
+      else cells[index].replaceChildren(next);
+    };
+    const update = (item) => {
+      el.setAttribute("aria-selected", item.id === draft.selected ? "true" : "false");
       const { valid, total } = validSamples(item);
       const liveCount = (item.rounds || []).flatMap((r) => r.samples || []).filter((s) => s && isLiveStatus(sampleStatus(s))).reduce((n, s) => n + (s.count || 0), 0);
-      const row = h("tr", { class: "clickable", tabIndex: 0, "aria-selected": item.id === draft.selected ? "true" : "false" },
-        h("td", {}, h("span", { text: item.target?.providerName || "" }), h("span", { class: "faint", text: " · " }), h("span", { class: "mono", text: item.target?.model || "" }),
-          runKeyLabel(item) || item.group ? h("span", { class: "mono small faint", text: `  ${runKeyLabel(item) || t("group.keyAuto")}` }) : null),
-        h("td", {}, statusBadge(item.status, t(`run.status.${item.status}`))),
-        h("td", { class: "num", text: `${valid}/${total}${liveCount ? ` · ${liveCount}` : ""}` }),
-        h("td", {}, item.verdict?.verdict ? verdictBadge(item.verdict.verdict, protocolIssueOf(item) ? t("result.protocolBadge") : item.verdict.label) : h("span", { class: "faint", text: "—" })),
-        h("td", {}, item.verdict?.top ? h("span", {}, item.verdict.top.display_name || item.verdict.top.model, h("span", { class: "mono faint", text: item.verdict.probability !== null && item.verdict.probability !== undefined ? `  ${fmtPct(item.verdict.probability)}` : "" })) : h("span", { class: "faint", text: "—" })));
-      const pick = () => {
-        draft.selected = item.id;
-        draft.batch.revealSelected = true;
-        draft.round = null;
-        paintAll();
-      };
-      row.addEventListener("click", pick);
-      row.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          pick();
-        }
-      });
-      return row;
+      const keyLabel = runKeyLabel(item) || (item.group ? t("group.keyAuto") : "");
+      set(0, [item.target?.providerName, item.target?.model, keyLabel].join("~"), () => h("span", {},
+        h("span", { text: item.target?.providerName || "" }), h("span", { class: "faint", text: " · " }), h("span", { class: "mono", text: item.target?.model || "" }),
+        keyLabel ? h("span", { class: "mono small faint", text: `  ${keyLabel}` }) : null));
+      set(1, item.status, () => statusBadge(item.status, t(`run.status.${item.status}`)));
+      set(2, `${valid}/${total}${liveCount ? ` · ${liveCount}` : ""}`, () => `${valid}/${total}${liveCount ? ` · ${liveCount}` : ""}`);
+      const issue = Boolean(protocolIssueOf(item));
+      set(3, [item.verdict?.verdict, item.verdict?.label, issue].join("~"), () => (item.verdict?.verdict
+        ? verdictBadge(item.verdict.verdict, issue ? t("result.protocolBadge") : item.verdict.label) : h("span", { class: "faint", text: "—" })));
+      const top = item.verdict?.top;
+      const pct = item.verdict?.probability !== null && item.verdict?.probability !== undefined ? `  ${fmtPct(item.verdict.probability)}` : "";
+      set(4, top ? `${top.display_name || top.model}~${pct}` : "-", () => (top
+        ? h("span", {}, top.display_name || top.model, h("span", { class: "mono faint", text: pct })) : h("span", { class: "faint", text: "—" })));
+    };
+    // 点已完成的目标：带动画滚到它的结果；点还没完成的：页面不动，等它完成时再滚过去。
+    // 已经滚到过一次结果的目标，再切回来就停在原地，不再滚。
+    const pick = () => {
+      if (draft.selected === id) return;
+      draft.selected = id;
+      draft.batch.revealSelected = !draft.batch.revealed?.has(id);
+      draft.round = null;
+      paintAll();
+    };
+    el.addEventListener("click", pick);
+    el.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        pick();
+      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        // 上下键在目标之间移动并直接切换。
+        const rows = [...batchBody.querySelectorAll("tr.clickable")];
+        const next = rows[rows.indexOf(el) + (event.key === "ArrowDown" ? 1 : -1)];
+        if (!next) return;
+        event.preventDefault();
+        next.focus({ preventScroll: false });
+        next.click();
+      }
+    });
+    return { el, update };
   }
 
   /* ── 样本卡 ── */
@@ -559,6 +702,7 @@ export function mount(root, route) {
   const challengeError = h("div", {});
 
   const result = resultPanel({
+    onReveal: (item) => draft.batch?.revealed?.add(item.id),
     onVerify: async (item) => {
       const updated = await api.verify(item.id);
       if (updated?.id) setRun(updated);
@@ -657,7 +801,7 @@ export function mount(root, route) {
   if (engineBanner) add(root, engineBanner);
   add(root, 
     h("div", { class: "detect-top" }, targetPanel, configPanel),
-    actionbar, challengeError, skipNotice, batchPanel, roundSlot, cardsEl, result);
+    actionbar, checkupStrip, challengeError, skipNotice, batchPanel, roundSlot, cardsEl, result);
 
   renderTargets();
   renderPresetPicker();
@@ -665,6 +809,12 @@ export function mount(root, route) {
   paintSkipped();
   paintAll();
   if (!state.engineError && !run() && !shownPrompts(null, 0).every(Boolean)) replacePrompts();
+  if (draft.scrollToActions) {
+    draft.scrollToActions = false;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (actionbar.isConnected) glideTo(actionbar);
+    }));
+  }
 
   return () => {
     for (const off of offs) off();

@@ -151,17 +151,31 @@ export function select({ options, value, onChange, cls, aria, disabled, id }) {
 }
 
 /* ───────── 浮层定位 ───────── */
-function openPop(anchor, pop, { onClose, matchWidth = true, align = "left" } = {}) {
-  const host = anchor.closest("dialog") || document.body;
+// inside：把弹层放进这个元素（需 position: relative），用 CSS 贴着锚点定位，不按视口坐标计算。
+// 这样页面整体缩放（WebView 缩放、CSS zoom）或锚点宽度变化时，对齐关系都不会错位。
+export function openPop(anchor, pop, { onClose, matchWidth = true, align = "left", fit = true, inside = null } = {}) {
+  const host = inside || anchor.closest("dialog") || document.body;
   add(host, pop);
+  const placeInside = () => {
+    pop.classList.add("pop-inside");
+    pop.style.top = `${anchor.offsetTop + anchor.offsetHeight + 4}px`;
+    pop.style[align === "right" ? "right" : "left"] = "0px";
+    pop.style[align === "right" ? "left" : "right"] = "auto";
+    // 只有放不下时才向内挪：出了窗口的那一侧往回推。
+    const box = pop.getBoundingClientRect();
+    const scale = box.width / pop.offsetWidth || 1;
+    if (align === "right" && box.left < 8) pop.style.right = `${-(8 - box.left) / scale}px`;
+    if (align !== "right" && box.right > window.innerWidth - 8) pop.style.left = `${-(box.right - window.innerWidth + 8) / scale}px`;
+  };
   const place = () => {
+    if (inside) return placeInside();
     const rect = anchor.getBoundingClientRect();
     if (matchWidth) pop.style.minWidth = `${Math.max(180, rect.width)}px`;
     const height = pop.offsetHeight;
     const width = pop.offsetWidth;
     const below = window.innerHeight - rect.bottom - 8;
     const top = below >= Math.min(height, 200) || below >= rect.top ? rect.bottom + 4 : Math.max(8, rect.top - 4 - height);
-    pop.style.maxHeight = `${Math.max(120, Math.min(320, top > rect.top ? window.innerHeight - top - 8 : rect.top - 12))}px`;
+    if (fit) pop.style.maxHeight = `${Math.max(120, Math.min(320, top > rect.top ? window.innerHeight - top - 8 : rect.top - 12))}px`;
     let left = align === "right" ? rect.right - width : rect.left;
     left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
     pop.style.left = `${left}px`;
@@ -535,22 +549,34 @@ export async function copyText(text, { title } = {}) {
   textDialog({ title: title || t("common.copy"), text, note: t("copy.blocked") });
 }
 
-export function textDialog({ title, text, note, filename }) {
+// save：由本地服务把文件写到导出目录，返回 { path }。保存后路径显示在窗口底部，复制路径后窗口自动关上。
+export function textDialog({ title, text, note, save }) {
   const area = h("textarea", { class: "textarea mono", readOnly: true, rows: 16, value: text, "aria-label": title, spellcheck: false, style: "min-height:300px" });
   const footer = [];
-  if (filename) {
-    footer.push(button(t("common.download"), { icon: "download", onClick: () => {
+  const savedLine = h("div", { class: "saved-path", role: "status", hidden: true });
+  if (save) {
+    const download = button(t("common.download"), { icon: "download", onClick: async () => {
+      download.disabled = true;
       try {
-        const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
-        const link = h("a", { href: url, download: filename });
-        add(dlg.el, link);
-        link.click();
-        link.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 2000);
-      } catch {
-        toast(t("export.blocked"), "error");
+        const { path } = await save();
+        mount(savedLine,
+          icon("check", 14),
+          h("span", { class: "saved-label", text: t("export.savedTo") }),
+          h("span", { class: "mono ellipsis grow", text: path, title: path }),
+          button(t("export.copyPath"), { sm: true, icon: "copy", onClick: async () => {
+            if (await tryClipboard(path)) {
+              toast(t("export.pathCopied"), "ok");
+              dlg.close();
+            } else toast(t("copy.blocked"), "info");
+          } }));
+        savedLine.hidden = false;
+      } catch (error) {
+        toast(`${t("export.saveFailed")}：${error.message || error}`, "error");
+      } finally {
+        download.disabled = false;
       }
-    } }));
+    } });
+    footer.push(download);
   }
   footer.push(button(t("common.copy"), { icon: "copy", variant: "primary", onClick: async () => {
     if (await tryClipboard(text)) toast(t("common.copied"), "ok");
@@ -560,7 +586,7 @@ export function textDialog({ title, text, note, filename }) {
       toast(t("copy.blocked"), "info");
     }
   } }));
-  const dlg = dialog({ title, cls: "wide", body: [note ? h("p", { class: "note", text: note }) : null, area], footer });
+  const dlg = dialog({ title, cls: "wide", body: [note ? h("p", { class: "note", text: note }) : null, area, savedLine], footer });
   area.focus();
   area.select();
   return dlg;

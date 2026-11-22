@@ -1,6 +1,6 @@
 // 看板：供应商 × 模型。每格一张线场小块（最近 12 次判定，线宽 = 严重程度，墨色 = 最新判定）。
 import { add, h, icon, mount as fill } from "../dom.js";
-import { t } from "../i18n.js";
+import { t, presetName } from "../i18n.js";
 import { api } from "../api.js";
 import { state, on, isActive, providerById, presetById } from "../store.js";
 import { lineField } from "../linefield.js";
@@ -67,7 +67,7 @@ function openCheckup(provider) {
     title: t("checkup.title", { name: provider.name }),
     body: [
       field(t("detect.preset"), select({
-        value: presetId, options: state.presets.length ? state.presets.map((p) => ({ value: p.id, label: p.name })) : [{ value: "", label: t("checkup.defaultPreset") }],
+        value: presetId, options: state.presets.length ? state.presets.map((p) => ({ value: p.id, label: presetName(p.name) })) : [{ value: "", label: t("checkup.defaultPreset") }],
         onChange: (id) => {
           presetId = id;
           paint();
@@ -124,7 +124,7 @@ function openGroupCheckup(group) {
     title: t("group.checkup.title", { name: group.name || group.id }),
     body: [
       field(t("detect.preset"), select({
-        value: presetId, options: state.presets.length ? state.presets.map((p) => ({ value: p.id, label: p.name })) : [{ value: "", label: t("checkup.defaultPreset") }],
+        value: presetId, options: state.presets.length ? state.presets.map((p) => ({ value: p.id, label: presetName(p.name) })) : [{ value: "", label: t("checkup.defaultPreset") }],
         onChange: (id) => {
           presetId = id;
           paint();
@@ -172,7 +172,7 @@ export function mount(root) {
   function paintProviderFilter() {
     fill(providerSlot, select({
       aria: t("col.provider"), value: ui.providerId,
-      options: [{ value: "", label: t("filter.allProviders") }, ...state.providers.map((p) => ({ value: p.id, label: p.name }))],
+      options: [{ value: "", label: t("filter.allProviders") }, ...state.providers.map((p) => ({ value: p.id, label: presetName(p.name) }))],
       onChange: (id) => {
         ui.providerId = id;
         render();

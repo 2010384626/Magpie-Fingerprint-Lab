@@ -70,6 +70,8 @@ const ICONS = {
   moon: "M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z",
   monitor: "M4 5h16v11H4zM9 20h6M12 16v4",
   check: "M5 12.5l4.5 4.5L19 7.5",
+  calendar: "M5 6h14v14H5zM5 10h14M9 4v4M15 4v4",
+  clock: "M12 4a8 8 0 1 0 0 16a8 8 0 0 0 0-16zM12 8v4.5l3 2",
   x: "M6 6l12 12M18 6L6 18",
   copy: "M9 9h10v11H9zM5 15V4h10",
   refresh: "M20 11a8 8 0 1 0-2.3 6.3M20 5v6h-6",

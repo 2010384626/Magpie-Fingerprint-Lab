@@ -9,6 +9,42 @@ import { button, tabs, textDialog, verdictBadge } from "./ui.js";
 
 const TOP_N = 8;
 
+// 带动画滚到结果区顶部。不用原生 smooth：WebKit 的一些版本和“减少动态效果”下它会直接跳过去。
+let glide = 0;
+function scrollParent(node) {
+  for (let el = node.parentElement; el; el = el.parentElement) {
+    const style = getComputedStyle(el);
+    if (/(auto|scroll)/.test(style.overflowY) && el.scrollHeight > el.clientHeight) return el;
+  }
+  return document.scrollingElement || document.documentElement;
+}
+export function glideTo(target, duration = 520) {
+  const box = scrollParent(target);
+  const root = box === document.scrollingElement || box === document.documentElement;
+  const top = root ? 0 : box.getBoundingClientRect().top;
+  const from = box.scrollTop;
+  const max = box.scrollHeight - box.clientHeight;
+  const to = Math.max(0, Math.min(max, from + target.getBoundingClientRect().top - top - 12));
+  if (Math.abs(to - from) < 2) return;
+  cancelAnimationFrame(glide);
+  // 用户自己滚动、点按或按键时立即停下，不跟用户抢。
+  const stop = () => {
+    cancelAnimationFrame(glide);
+    glide = 0;
+    for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) box.removeEventListener(type, stop);
+  };
+  for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) box.addEventListener(type, stop, { passive: true });
+  const start = performance.now();
+  const ease = (x) => 1 - Math.pow(1 - x, 3);
+  const step = (now) => {
+    const k = Math.min(1, (now - start) / duration);
+    box.scrollTop = from + (to - from) * ease(k);
+    if (k < 1) glide = requestAnimationFrame(step);
+    else stop();
+  };
+  glide = requestAnimationFrame(step);
+}
+
 const asVerdict = (value) => (value && typeof value === "object" ? value : value ? { verdict: value } : null);
 
 function resultStage(run) {
@@ -33,7 +69,7 @@ export function protocolNotice(run) {
 export async function exportRuns(ids) {
   const data = await api.exportRuns(ids);
   const text = JSON.stringify(data, null, 2);
-  textDialog({ title: t("export.title"), text, note: t("export.note"), filename: `fingerprint-${ids.length === 1 ? ids[0] : `${ids.length}-runs`}.json` });
+  textDialog({ title: t("export.title"), text, note: t("export.note"), save: () => api.saveExport(ids) });
 }
 
 export function rankingList(analysis, { verdict, expanded = false, onToggle } = {}) {
@@ -69,7 +105,7 @@ export function rankingList(analysis, { verdict, expanded = false, onToggle } = 
  * resultPanel({ readOnly, onVerify(run) })
  * el.update(run | null)
  */
-export function resultPanel({ readOnly = false, onVerify } = {}) {
+export function resultPanel({ readOnly = false, onVerify, onReveal } = {}) {
   let run = null;
   let tab = "all";
   let expanded = false;
@@ -194,6 +230,7 @@ export function resultPanel({ readOnly = false, onVerify } = {}) {
     return h("div", { class: "fact" }, h("span", { class: "label", text: label }), h("b", { class: mono ? "mono" : "", text: value }), sub ? h("span", { class: "small faint", text: sub }) : null);
   }
 
+  // revealNew：换成另一条检测时是否滚到结果区。同一条检测出结果时总会滚过去。
   el.update = (next, { revealNew = false } = {}) => {
     const changedRun = next?.id !== run?.id;
     const stage = resultStage(next);
@@ -206,8 +243,8 @@ export function resultPanel({ readOnly = false, onVerify } = {}) {
     paint();
     if (reveal) requestAnimationFrame(() => {
       if (!el.isConnected || run?.id !== next.id || resultStage(run) !== stage) return;
-      const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
-      el.scrollIntoView({ block: "start", inline: "nearest", behavior: reducedMotion ? "auto" : "smooth" });
+      glideTo(el);
+      onReveal?.(run);
     });
   };
   el.refresh = () => {

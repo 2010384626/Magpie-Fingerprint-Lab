@@ -9,8 +9,10 @@ const prefersDark = typeof matchMedia === "function" ? matchMedia("(prefers-colo
 export async function requestPrompts(shown, index = null) {
   const count = index === null ? 3 : 1;
   const others = shown.filter((item, slot) => item && slot !== index);
+  // 换一组：三条语种互不相同（服务端默认如此）。只换一条：换成和这一条当前不同的语种（可以和另外两条重复），并避开它们的目标数量。
+  const current = index === null ? null : shown[index]?.lang;
   const data = await api.challenges(index === null ? { count } : {
-    count, excludeCounts: others.map((item) => item.expected_count), excludeLangs: others.map((item) => item.lang).filter(Boolean),
+    count, excludeCounts: others.map((item) => item.expected_count), ...(current ? { excludeLangs: [current] } : {}),
   });
   if (data?.challenges?.length !== count || !data.challenges.every((item) => item?.prompt)) throw new Error(t("detect.challengeFailed"));
   return data.challenges;
@@ -153,6 +155,7 @@ export function applyBootstrap(data) {
   if (data.magpie) state.magpie = data.magpie;
   if (data.sdk) state.sdk = data.sdk;
   state.standalone = Boolean(data.standalone);
+  state.exportDefaultDir = typeof data.exportDefaultDir === "string" ? data.exportDefaultDir : "";
   // 引擎没载入时服务照常起来，但 sdk.current 为空、参考库带着错误原因。
   state.engineError = data.sdk && data.sdk.current === null ? String(data.bank?.error || "the detection engine is unavailable") : "";
   for (const run of data.activeRuns || []) if (run?.id) state.runs.set(run.id, run);

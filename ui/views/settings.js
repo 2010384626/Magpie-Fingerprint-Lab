@@ -1,6 +1,6 @@
 // 设置：供应商 / 预设与覆盖 / 客户端 / 参考库 / 外观。
 import { add, h, icon, mount as fill } from "../dom.js";
-import { t } from "../i18n.js";
+import { t, presetName } from "../i18n.js";
 import { api } from "../api.js";
 import { state, on, emit, providerById, upsert } from "../store.js";
 import { saveSettings, applyItem, removeItem, setList, checkBank, reloadBootstrap, applyProviders } from "../actions.js";
@@ -54,7 +54,7 @@ function openProviderEditor(existing) {
   };
   if (!existing) addKeyRow();
 
-  const models = h("textarea", { class: "textarea mono", rows: 5, spellcheck: false, placeholder: "gpt-5\nclaude-sonnet-4-5", value: (existing?.models || []).map((m) => m.id).join("\n") });
+  const models = h("textarea", { class: "textarea mono", rows: 5, spellcheck: false, placeholder: "gpt-6-astra\nclaude-opus-5.5", value: (existing?.models || []).map((m) => m.id).join("\n") });
   const headers = kvEditor(existing?.headers || {});
   const errorEl = h("div", { class: "field-error", role: "alert", hidden: true });
 
@@ -404,7 +404,7 @@ function providersTab(root) {
 /* ───────── 预设与覆盖 ───────── */
 function openPresetEditor(existing, seed) {
   let config = normalizeConfig(existing?.config || seed?.config);
-  const name = h("input", { class: "input", type: "text", value: existing?.name || seed?.name || "", maxLength: 60, placeholder: t("preset.name.placeholder") });
+  const name = h("input", { class: "input", type: "text", value: (existing ? presetName(existing.name) : seed?.name) || "", maxLength: 60, placeholder: t("preset.name.placeholder") });
   const form = configForm({ value: config, onChange: (next) => {
     config = next;
   } });
@@ -418,7 +418,8 @@ function openPresetEditor(existing, seed) {
         name.focus();
         return;
       }
-      const saved = existing ? await api.updatePreset(existing.id, { name: value, config }) : await api.createPreset({ name: value, config });
+      const keep = existing && value === presetName(existing.name) ? existing.name : value;
+      const saved = existing ? await api.updatePreset(existing.id, { name: keep, config }) : await api.createPreset({ name: value, config });
       applyItem("presets", saved, "preset");
       toast(t("preset.saved"), "ok");
       dlg.close();
@@ -440,7 +441,7 @@ const PATCH_FIELDS = [
   ["autoVerify", () => [[true, t("common.on")], [false, t("common.offState")]]],
 ];
 const PATCH_LABEL = { api: "cfg.api", client: "cfg.client", clientMode: "cfg.clientMode", serviceTier: "cfg.tier", rounds: "cfg.rounds", lang: "cfg.lang",
-  stream: "cfg.stream", parallel: "cfg.parallel", lenient: "cfg.lenient", autoVerify: "cfg.autoVerify", effort: "cfg.effort", timeoutSec: "cfg.timeout" };
+  stream: "cfg.stream", parallel: "cfg.parallel", lenient: "cfg.lenient", autoVerify: "cfg.autoVerify", effort: "cfg.effort", timeoutSec: "cfg.timeout", langs: "override.langs" };
 
 function patchSummary(patch) {
   const parts = [];
@@ -451,6 +452,7 @@ function patchSummary(patch) {
     else if (key === "api") shown = apiLabel(value);
     else if (key === "client") shown = clientLabel(value);
     else if (key === "lang") shown = langName(value);
+    else if (key === "langs") shown = (Array.isArray(value) ? value : []).map(langName).join(" / ");
     else if (key === "effort" && value === "") shown = t("override.effort.empty");
     parts.push(`${label} = ${shown}`);
   }
@@ -487,6 +489,24 @@ function openOverrideEditor(existing) {
       h("div", { class: "cfg-col" }, fields.api, fields.client, fields.clientMode, fields.effort),
       h("div", { class: "cfg-col" }, fields.serviceTier, fields.rounds, field(t("cfg.timeout"), timeout))),
     h("div", { class: "form-grid" }, fields.stream, fields.parallel, fields.lenient, fields.autoVerify));
+  // 提示词语种：勾哪些就只用哪些语种的提示词检测；一个都不勾 = 不覆盖（五种随机）。
+  const langCodes = (state.langs.length ? state.langs.map((item) => item.code) : ["zh", "en", "ja", "ko", "fr"]);
+  const pickedLangs = new Set(Array.isArray(draft.patch?.langs) ? draft.patch.langs : []);
+  const langHint = h("div", { class: "field-hint" });
+  const paintLangHint = () => {
+    langHint.textContent = !pickedLangs.size ? t("override.langs.hint") : t(pickedLangs.size < 3 ? "override.langs.few" : "override.langs.picked", { n: pickedLangs.size });
+  };
+  const langBoxes = h("div", { class: "row wrap gap-12", role: "group", "aria-label": t("override.langs") }, langCodes.map((code) => {
+    const box = h("input", { type: "checkbox", class: "check", checked: pickedLangs.has(code) });
+    box.addEventListener("change", () => {
+      if (box.checked) pickedLangs.add(code);
+      else pickedLangs.delete(code);
+      paintLangHint();
+    });
+    return h("label", { class: "row gap-4 nowrap" }, box, h("span", { text: langName(code) }));
+  }));
+  paintLangHint();
+  const langField = field(t("override.langs"), h("div", { class: "stack gap-4" }, langBoxes, langHint));
   const note = h("input", { class: "input", type: "text", value: draft.note || "", maxLength: 120, placeholder: t("override.note.placeholder") });
 
   const dlg = dialog({
@@ -496,6 +516,7 @@ function openOverrideEditor(existing) {
       h("hr", { class: "divider" }),
       h("p", { class: "note", text: t("override.patch.hint") }),
       grid,
+      langField,
       field(t("override.note"), note),
     ],
     footer: [button(t("common.cancel"), { onClick: () => dlg.close() }), button(t("common.save"), { variant: "primary", onClick: async () => {
@@ -507,6 +528,7 @@ function openOverrideEditor(existing) {
       }
       const seconds = Math.round(Number(timeout.value));
       if (timeout.value !== "" && Number.isFinite(seconds) && seconds >= 5) patch.timeoutSec = seconds;
+      if (pickedLangs.size) patch.langs = langCodes.filter((code) => pickedLangs.has(code));
       if (scope === "model" && !glob.value.trim()) {
         glob.setAttribute("aria-invalid", "true");
         glob.focus();
@@ -553,7 +575,7 @@ function presetsTab(root) {
       const isDefault = state.settings.defaultPresetId === preset.id;
       return h("div", { class: "list-row" },
         h("div", { class: "main" },
-          h("b", {}, h("span", { text: preset.name }), preset.builtin ? h("span", { class: "chip", text: t("preset.builtin") }) : null, isDefault ? h("span", { class: "chip accent", text: t("preset.default") }) : null),
+          h("b", {}, h("span", { text: presetName(preset.name) }), preset.builtin ? h("span", { class: "chip", text: t("preset.builtin") }) : null, isDefault ? h("span", { class: "chip accent", text: t("preset.default") }) : null),
           h("span", { text: configSummary(preset.config) })),
         h("div", { class: "acts" },
           isDefault ? null : button(t("preset.setDefault"), { sm: true, variant: "ghost", onClick: async () => {
@@ -561,9 +583,9 @@ function presetsTab(root) {
             renderPresets();
           } }),
           button("", { sm: true, variant: "ghost", icon: "edit", title: t("common.edit"), onClick: () => openPresetEditor(preset) }),
-          button("", { sm: true, variant: "ghost", icon: "copy", title: t("preset.duplicate"), onClick: () => openPresetEditor(null, { name: t("preset.copyOf", { name: preset.name }), config: preset.config }) }),
+          button("", { sm: true, variant: "ghost", icon: "copy", title: t("preset.duplicate"), onClick: () => openPresetEditor(null, { name: t("preset.copyOf", { name: presetName(preset.name) }), config: preset.config }) }),
           button("", { sm: true, variant: "ghost", icon: "trash", title: t("common.delete"), onClick: async () => {
-            const ok = await confirmDialog({ title: t("preset.delete.title"), message: t(preset.builtin ? "preset.delete.builtin" : "preset.delete.message", { name: preset.name }), confirm: t("common.delete"), danger: true });
+            const ok = await confirmDialog({ title: t("preset.delete.title"), message: t(preset.builtin ? "preset.delete.builtin" : "preset.delete.message", { name: presetName(preset.name) }), confirm: t("common.delete"), danger: true });
             if (!ok) return;
             const result = await api.deletePreset(preset.id);
             // 删掉的若是默认预设，服务端会换一个默认。
@@ -829,6 +851,20 @@ function runtimeTab(root) {
     });
     return input;
   };
+  // 导出目录：空 = 默认的“下载”文件夹（占位里显示它的实际路径）；服务端会建目录并检查能不能写。
+  const exportDir = h("input", { class: "input mono", type: "text", spellcheck: false, autocomplete: "off",
+    value: state.settings.exportDir || "", placeholder: state.exportDefaultDir || "" });
+  exportDir.addEventListener("change", () => {
+    const previous = state.settings.exportDir || "";
+    saveSettings({ exportDir: exportDir.value.trim() }).then((settings) => {
+      exportDir.value = settings.exportDir || "";
+      toast(t("common.saved"), "ok");
+    }).catch(() => {
+      state.settings.exportDir = previous;
+      exportDir.value = previous;
+      toast(t("runtime.exportDir.invalid"), "error");
+    });
+  });
   // 现在存了多少条：列表接口顺带给的 total。
   const stored = h("p", { class: "note mono", role: "status" });
   let timer = 0;
@@ -845,7 +881,8 @@ function runtimeTab(root) {
     h("section", { class: "stack gap-12", "aria-label": t("runtime.store") },
       h("h2", { class: "sub-title", text: t("runtime.store") }),
       field(t("runtime.keepRuns"), number("keepRuns", 10, 100000, 10), t("runtime.keepRuns.hint")),
-      stored)));
+      stored,
+      field(t("runtime.exportDir"), exportDir, t("runtime.exportDir.hint")))));
   count();
   return [on("row", () => {
     clearTimeout(timer);

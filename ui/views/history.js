@@ -1,6 +1,6 @@
 // 记录：列表（筛选、分页、批量删除）、详情、两次检测叠图对比、趋势。
 import { add, h, icon, mount as fill } from "../dom.js";
-import { t } from "../i18n.js";
+import { t, presetName } from "../i18n.js";
 import { api } from "../api.js";
 import { requestPrompts } from "../actions.js";
 import { state, on, setRun, isActive, providerById } from "../store.js";
@@ -12,11 +12,12 @@ import {
 import {
   button, select, combobox, tabs, toast, confirmDialog, skeleton, empty, errorState, verdictBadge, statusBadge,
 } from "../components/ui.js";
+import { dateRange, rangeBounds, rangeIsAll } from "../components/daterange.js";
 import { sampleCard } from "../components/sample.js";
 import { resultPanel, rankingList, exportRuns, protocolNotice } from "../components/result.js";
 
 const PAGE = 100;
-const ui = { providerId: "", model: "", groupId: "", memberRef: "", verdict: "", origin: "", until: "", trend: false, selected: new Set() };
+const ui = { providerId: "", model: "", groupId: "", memberRef: "", verdict: "", origin: "", range: { kind: "all" }, trend: false, selected: new Set() };
 
 const navigate = (hash) => {
   location.hash = hash;
@@ -124,11 +125,12 @@ function listView(root, route) {
   let timer = 0;
   const offs = [];
 
+  const rangeSlot = h("div", { class: "range-row" });
   const filters = h("div", { class: "filters" });
   const trendSlot = h("div", {});
   const tableSlot = h("div", {});
   const pager = h("div", { class: "pager" });
-  add(root, filters, trendSlot, tableSlot, pager);
+  add(root, rangeSlot, filters, trendSlot, tableSlot, pager);
 
   const compareBtn = button(t("history.compare"), { sm: true, icon: "compare", onClick: () => {
     const ids = [...ui.selected];
@@ -144,10 +146,21 @@ function listView(root, route) {
     load(true);
   } });
   const exportBtn = button(t("result.export"), { sm: true, icon: "download", onClick: () => exportRuns([...ui.selected]) });
+  // 不可用的按钮收不到鼠标事件，所以悬停提示挂在外面包一层上（.tip-wrap[data-tip]，样式里画）。
+  // 提示位置：趋势贴着按钮左边展开；对比以按钮为中心，只在会越出窗口时才改成贴边。
+  const tipWrap = (btn, align) => h("span", { class: "tip-wrap", dataset: { side: align === "center" ? "center" : "right" }, onMouseenter: align === "center" ? (event) => {
+    const el = event.currentTarget;
+    const rect = el.getBoundingClientRect();
+    const half = (el.dataset.tip || "").length * 6.5 + 12; // 12px 字号的大致半宽
+    const mid = rect.left + rect.width / 2;
+    el.dataset.side = mid - half < 8 ? "right" : mid + half > window.innerWidth - 8 ? "left" : "center";
+  } : null }, btn);
   const trendBtn = button(t("history.trend"), { sm: true, icon: "trend", onClick: () => {
     ui.trend = !ui.trend;
     paintTrend();
   } });
+  const trendTip = tipWrap(trendBtn, "start");
+  const compareTip = tipWrap(compareBtn, "center");
 
   function paintFilters() {
     const modelBox = combobox({
@@ -158,11 +171,10 @@ function listView(root, route) {
         changed();
       },
     });
-    const until = h("input", { class: "input", type: "date", value: ui.until, "aria-label": t("filter.until"), title: t("filter.until") });
-    until.addEventListener("change", () => {
-      ui.until = until.value;
+    fill(rangeSlot, dateRange({ value: ui.range, onChange: (next) => {
+      ui.range = next;
       changed();
-    });
+    } }));
     fill(filters,
       // 在 magpie 里停用的供应商还有旧记录：也列在筛选里，名字后面注明。
       select({ aria: t("col.provider"), value: ui.providerId, options: [{ value: "", label: t("filter.allProviders") }, ...state.providers.map((p) => ({ value: p.id, label: p.name })),
@@ -193,8 +205,7 @@ function listView(root, route) {
         ui.origin = v;
         changed();
       } }),
-      until,
-      h("span", { class: "grow" }), trendBtn, compareBtn, exportBtn, deleteBtn);
+      h("span", { class: "grow" }), h("span", { class: "toolbar-actions" }, trendTip, compareTip, exportBtn, deleteBtn));
   }
 
   function changed() {
@@ -208,15 +219,20 @@ function listView(root, route) {
     const byMember = Boolean(ui.groupId && ui.memberRef);
     const can = byMember || Boolean(ui.providerId && ui.model);
     trendBtn.disabled = !can;
-    trendBtn.title = can ? "" : t("history.trend.need");
+    trendTip.dataset.tip = can ? "" : t("history.trend.hint");
     trendBtn.setAttribute("aria-pressed", ui.trend && can ? "true" : "false");
     fill(trendSlot, ui.trend && can ? trendPanel(byMember ? { groupId: ui.groupId, memberRef: ui.memberRef } : { providerId: ui.providerId, model: ui.model }) : null);
   }
 
   function paintSelection() {
     const n = ui.selected.size;
-    compareBtn.disabled = n !== 2;
-    compareBtn.title = n === 2 ? "" : t("history.compare.need");
+    // 停止、失败的记录没有排名，对比时那一侧只会是空的，所以不让选。
+    const empty = [...ui.selected].some((id) => {
+      const row = rows.find((item) => item.id === id);
+      return row && !row.top;
+    });
+    compareBtn.disabled = n !== 2 || empty;
+    compareTip.dataset.tip = empty ? t("history.compare.noResult") : n === 2 ? "" : t("history.compare.need");
     deleteBtn.disabled = n === 0;
     exportBtn.disabled = n === 0;
     deleteBtn.querySelector("span").textContent = n ? `${t("common.delete")} (${n})` : t("common.delete");
@@ -225,7 +241,9 @@ function listView(root, route) {
   const query = (before) => {
     const out = { providerId: ui.providerId, model: ui.model, groupId: ui.groupId, verdict: ui.verdict, origin: ui.origin, limit: PAGE };
     if (before !== undefined && before !== null) out.before = before;
-    else if (ui.until) out.before = new Date(`${ui.until}T23:59:59.999`).getTime() + 1;
+    const { from, to } = rangeBounds(ui.range);
+    if (from) out.from = from;
+    if (to) out.to = to;
     return out;
   };
 
@@ -278,10 +296,10 @@ function listView(root, route) {
       return;
     }
     if (!rows.length) {
-      const filtered = ui.providerId || ui.model || ui.groupId || ui.verdict || ui.origin || ui.until;
+      const filtered = ui.providerId || ui.model || ui.groupId || ui.verdict || ui.origin || !rangeIsAll(ui.range);
       fill(tableSlot, empty(filtered ? t("history.noMatch") : t("history.empty"),
         filtered ? button(t("filter.clear"), { onClick: () => {
-          Object.assign(ui, { providerId: "", model: "", groupId: "", memberRef: "", verdict: "", origin: "", until: "" });
+          Object.assign(ui, { providerId: "", model: "", groupId: "", memberRef: "", verdict: "", origin: "", range: { kind: "all" } });
           paintFilters();
           changed();
         } }) : h("a", { class: "btn btn-primary", href: "#/detect", text: t("history.goDetect") }), "history"));
@@ -298,7 +316,7 @@ function listView(root, route) {
     // 接口只按路由组筛；选了成员时在这里再筛一道。
     const shown = ui.memberRef ? rows.filter((row) => row.memberRef === ui.memberRef) : rows;
     const body = h("tbody", {}, shown.map((row) => rowEl(row, allBox)));
-    fill(tableSlot, h("div", { class: "table-wrap" }, h("table", { class: "tbl" },
+    fill(tableSlot, h("div", { class: "table-wrap" }, h("table", { class: "tbl tbl-runs" },
       h("thead", {}, h("tr", {},
         h("th", { class: "tight" }, h("span", { class: "check-hit" }, allBox)),
         h("th", { text: t("col.time") }), h("th", { text: t("col.provider") }), h("th", { text: t("col.model") }),
@@ -354,7 +372,8 @@ function listView(root, route) {
       if (ui.groupId && row.groupId !== ui.groupId) return;
       if (ui.verdict && row.verdict !== ui.verdict) return;
       if (ui.origin && row.origin !== ui.origin) return;
-      if (ui.until) return;
+      const { from, to } = rangeBounds(ui.range);
+      if ((from && toMs(row.createdAt) < from) || (to && toMs(row.createdAt) >= to)) return;
       rows.unshift(row);
       total += 1;
     }
@@ -461,7 +480,7 @@ function detailView(root, id) {
           statusBadge(run.status, t(`run.status.${run.status}`)),
           h("span", { class: "mono", text: fmtTime(run.createdAt, { seconds: true }) }),
           h("span", { text: t(`origin.${run.origin || "manual"}`) }),
-          run.presetName ? h("span", { text: t("history.detail.preset", { name: run.presetName }) }) : null,
+          run.presetName ? h("span", { text: t("history.detail.preset", { name: presetName(run.presetName) }) }) : null,
           run.group ? h("span", { text: t("group.detail", { name: run.group.name || run.group.id, provider: run.target?.providerName || "—", key: runKeyLabel(run) || t("group.keyAuto") }) })
             : runKeyLabel(run) ? h("span", {}, t("history.detail.key"), h("span", { class: "mono", text: runKeyLabel(run) })) : null,
           run.finishedAt && run.createdAt ? h("span", { class: "mono", text: fmtDuration(toMs(run.finishedAt) - toMs(run.startedAt ?? run.createdAt)) }) : null)),

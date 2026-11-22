@@ -83,9 +83,12 @@ export const api = {
   listRuns: (query, signal) => get("runs", query, signal),
   getRun: (id) => get(`runs/${enc(id)}`),
   cancelRun: (id) => post(`runs/${enc(id)}/cancel`),
+  resumeRun: (id) => post(`runs/${enc(id)}/resume`),
   resample: (id, body) => post(`runs/${enc(id)}/resample`, body),
   verify: (id) => post(`runs/${enc(id)}/verify`),
   deleteRuns: (ids) => post("runs/delete", { ids }),
+  // 由本地服务写到导出目录，返回 { path, dir }。
+  saveExport: (ids) => post("export/save", { ids }),
 
   board: () => get("board"),
   checkup: (body) => post("checkup", body),
