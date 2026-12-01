@@ -141,8 +141,11 @@ export function resultPanel({ readOnly = false, onVerify, onReveal } = {}) {
     );
     const active = isActive(run);
     const { valid, total } = validSamples(run);
+    const fallback = run.apiFallback?.from && run.apiFallback?.to
+      ? t("result.apiFallback", { from: apiLabel(run.apiFallback.from), to: apiLabel(run.apiFallback.to) }) : "";
     const issue = protocolNotice(run);
     if (issue) {
+      if (fallback) add(body, h("div", { class: "banner-line" }, icon("warn", 14), h("span", { text: fallback })));
       add(body, issue);
       return;
     }
@@ -199,7 +202,9 @@ export function resultPanel({ readOnly = false, onVerify, onReveal } = {}) {
       h("div", { class: "lead" },
         verdictBadge(v, verdict?.label),
         h("div", { class: "verdict-name", text: topName })),
-      h("p", { class: "verdict-reason", text: verdictReason(verdict) || t(`verdict.reason.${v}`) }),
+      h("p", { class: "verdict-reason" },
+        h("span", { text: verdictReason(verdict) || t(`verdict.reason.${v}`) }),
+        fallback ? h("span", { class: "verdict-fallback", text: fallback }) : null),
       h("div", { class: "verdict-field" },
         h("div", { class: "scan" }, lineField({ mode: "dist", numbers, ink: `--verdict-${v === "none" ? "unlisted" : v}`, bins: 48, pad: 4 })),
         h("div", { class: "cap" }, h("span", { text: t("result.pooled") }), h("span", { text: `n ${numbers.length}` })))));

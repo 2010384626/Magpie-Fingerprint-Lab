@@ -1,6 +1,6 @@
 {
   "name": "magpie-fingerprint-lab",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "在 magpie 里对供应商做模型指纹检测：检测记录、定时检测、信任看板、趋势对比、客户端预设。Model fingerprint detection for magpie providers, powered by lm-detector.",
   "type": "module",
   "main": "./index.mjs",

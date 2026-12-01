@@ -3,13 +3,15 @@
 import { h } from "../dom.js";
 import { t } from "../i18n.js";
 import { state } from "../store.js";
-import { DEFAULT_CONFIG, EFFORTS, normalizeConfig } from "../format.js";
+import { DEFAULT_CONFIG, effortOptions, normalizeConfig } from "../format.js";
 import { segmented, toggle, field } from "./ui.js";
 
 export function configForm({ value, onChange }) {
   let config = normalizeConfig(value);
   const change = (patch) => {
     config = { ...config, ...patch };
+    // 换了客户端或协议后，当前档位不在新列表里（如 Antigravity 没有 max）就回到 medium。
+    if (!effortOptions(config.client, config.api).some((item) => item.value === config.effort)) config.effort = "medium";
     paint();
     onChange?.(config);
   };
@@ -21,11 +23,12 @@ export function configForm({ value, onChange }) {
       { value: "chat_completions", label: "Chat Completions" },
       { value: "responses", label: "Responses" },
       { value: "messages", label: "Messages" },
+      { value: "gemini", label: "Gemini" },
     ],
   });
   const apiField = field(t("cfg.api"), api, "");
 
-  const builtinClients = ["standard", "claude-code", "codex"];
+  const builtinClients = ["standard", "claude-code", "codex", "antigravity"];
   const extraClients = (state.clients || []).filter((client) => !builtinClients.includes(client.id));
   const client = segmented({
     value: config.client, onChange: (v) => change({ client: v }),
@@ -33,6 +36,7 @@ export function configForm({ value, onChange }) {
       { value: "standard", label: t("client.standard") },
       { value: "claude-code", label: "Claude Code" },
       { value: "codex", label: "Codex" },
+      { value: "antigravity", label: "Antigravity" },
       ...extraClients.map((item) => ({ value: item.id, label: item.name || item.id })),
       { value: "match", label: t("client.match") },
     ],
@@ -45,13 +49,22 @@ export function configForm({ value, onChange }) {
   // field() 把 aria-labelledby 挂在了外层 div 上，分段控件自己也要有名字。
   client.setAttribute("aria-label", t("cfg.client"));
 
-  // 推理强度：固定五档，默认 medium。
-  const effort = segmented({
-    value: config.effort, onChange: (v) => change({ effort: v }),
-    options: EFFORTS.map((level) => ({ value: level, label: level })),
-  });
-  effort.classList.add("mono");
-  const effortField = field(t("cfg.effort"), effort, t("cfg.effort.hint"));
+  // 推理强度：档位和叫法跟着客户端走（Claude Code 的 Extra、Codex 的 Light / Extra High），默认 medium。
+  const effortSlot = h("div", {});
+  let effort = null;
+  let effortKey = "";
+  const paintEffort = () => {
+    const options = effortOptions(config.client, config.api);
+    const key = options.map((item) => `${item.value}:${item.label}`).join("|");
+    if (key !== effortKey) {
+      effortKey = key;
+      effort = segmented({ value: config.effort, onChange: (v) => change({ effort: v }), options });
+      effort.setAttribute("aria-label", t("cfg.effort"));
+      effortSlot.replaceChildren(effort);
+    }
+    effort.set(config.effort);
+  };
+  const effortField = field(t("cfg.effort"), effortSlot, t("cfg.effort.hint"));
 
   const tier = segmented({
     value: config.serviceTier, onChange: (v) => change({ serviceTier: v }),
@@ -83,7 +96,7 @@ export function configForm({ value, onChange }) {
     client.set(config.client);
     mode.set(config.clientMode);
     mode.hidden = config.client === "standard";
-    effort.set(config.effort);
+    paintEffort();
     tier.set(config.serviceTier);
     rounds.set(config.rounds);
     if (document.activeElement !== timeout) timeout.value = String(config.timeoutSec ?? DEFAULT_CONFIG.timeoutSec);

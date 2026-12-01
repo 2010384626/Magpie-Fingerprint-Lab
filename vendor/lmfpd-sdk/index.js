@@ -211,8 +211,50 @@ var SERVICE_TIERS = ["flex", "default", "fast", "ultrafast"];
 var serviceTierField = (format) => format === "anthropic" ? "speed" : "service_tier";
 var SPEED_BETA = "fast-mode-2026-02-01";
 var sendsSpeed = (config) => config.format === "anthropic" && config.serviceTier !== undefined && config.serviceTier !== "default";
+function completionHeaders(config, apiKey, stream) {
+  const headers = { "Content-Type": "application/json", Accept: stream ? "text/event-stream" : "application/json" };
+  if (config.format === "anthropic") {
+    headers["x-api-key"] = apiKey;
+    headers["anthropic-version"] = "2023-06-01";
+    if (sendsSpeed(config))
+      headers["anthropic-beta"] = SPEED_BETA;
+  } else if (config.format === "gemini")
+    headers["x-goog-api-key"] = apiKey;
+  else
+    headers.Authorization = `Bearer ${apiKey}`;
+  return headers;
+}
+function userContent(format, prompt) {
+  if (typeof prompt === "string")
+    return prompt;
+  const text = { type: format === "responses" ? "input_text" : "text", text: prompt.text };
+  if (format === "anthropic")
+    return [{ type: "image", source: { type: "base64", media_type: "image/png", data: prompt.png } }, text];
+  const url = `data:image/png;base64,${prompt.png}`;
+  return [format === "responses" ? { type: "input_image", image_url: url, detail: "auto" } : { type: "image_url", image_url: { url } }, text];
+}
 function completionBody(config, prompt, system = "") {
-  const messages = [{ role: "user", content: prompt }];
+  if (config.format === "gemini") {
+    const parts = typeof prompt === "string" ? [{ text: prompt }] : [{ inlineData: { mimeType: "image/png", data: prompt.png } }, { text: prompt.text }];
+    const body = { contents: [{ role: "user", parts }] };
+    if (system)
+      body.systemInstruction = { parts: [{ text: system }] };
+    const effort = config.effort.trim().toLowerCase();
+    if (effort && effort !== "default") {
+      const budget = effort === "none" ? 0 : /^(-1|\d+)$/.test(effort) ? Number(effort) : undefined;
+      if (budget === undefined ? !["minimal", "low", "medium", "high", "xhigh"].includes(effort) : budget > 2147483647) {
+        throw new Error("Use a Gemini thinking level (minimal, low, medium, high, xhigh) or a numeric thinking budget.");
+      }
+      body.generationConfig = { thinkingConfig: budget === undefined ? { thinkingLevel: effort.toUpperCase() } : { thinkingBudget: budget } };
+    }
+    if (config.serviceTier === "ultrafast")
+      throw new Error("Gemini API service tiers are default, flex, and priority (fast).");
+    if (config.serviceTier === "flex" || config.serviceTier === "fast") {
+      body.service_tier = config.serviceTier === "fast" ? "priority" : "flex";
+    }
+    return body;
+  }
+  const messages = [{ role: "user", content: userContent(config.format, prompt) }];
   let body = { model: config.model, messages, max_tokens: 8192, stream: config.stream ?? true };
   if (config.format === "anthropic") {
     if (system)
@@ -232,12 +274,37 @@ function completionBody(config, prompt, system = "") {
   } else {
     if (system)
       messages.unshift({ role: "system", content: system });
-    if (config.effort && config.effort !== "default")
+    if (/^openpangu-/i.test(config.model) && config.effort === "none")
+      body.chat_template_kwargs = { thinking: false };
+    else if (config.effort && config.effort !== "default")
       body.reasoning_effort = config.effort;
   }
   if (config.serviceTier && config.serviceTier !== "default")
     body[serviceTierField(config.format)] = config.serviceTier;
   return body;
+}
+
+// shared/api-url.ts
+var geminiMethod = /:(?:generateContent|streamGenerateContent)$/;
+function geminiEndpoint(url, model, stream = true) {
+  const id = model.replace(/^models\//, "");
+  if (!/^[a-z0-9][a-z0-9_.-]*$/i.test(id))
+    throw new Error("Use a Gemini model ID, optionally prefixed with models/.");
+  const path = url.pathname.replace(/\/+$/, "");
+  const full = /^(.*\/models\/)([^/]+):(generateContent|streamGenerateContent)$/.exec(path);
+  if (url.search && !(full?.[3] === "streamGenerateContent" && url.search === "?alt=sse")) {
+    throw new Error("Gemini streaming endpoints only accept the query ?alt=sse.");
+  }
+  if (full && full[2] !== id)
+    throw new Error("The Gemini endpoint model does not match the configured model.");
+  if (!full && (geminiMethod.test(path) || /\/(responses|messages|chat\/completions)$/.test(path))) {
+    throw new Error("The endpoint does not match the Gemini API.");
+  }
+  const base = path || "/v1beta";
+  const models = full?.[1] ?? (base.endsWith("/models") ? base + "/" : base + "/models/");
+  url.pathname = models + id + (stream ? ":streamGenerateContent" : ":generateContent");
+  url.search = stream ? "?alt=sse" : "";
+  return url.href;
 }
 
 // shared/fingerprint-core.js
@@ -263,6 +330,9 @@ function parseNumbers(text) {
   if (current.length)
     runs.push(current);
   return runs.reduce((best, run) => run.length > best.length ? run : best, []);
+}
+function requestedNumbers(numbers, expectedCount) {
+  return expectedCount > 0 ? numbers.slice(0, expectedCount) : numbers;
 }
 function countNumbers(numbers) {
   const counts = Array(DIMENSION).fill(0);
@@ -336,6 +406,8 @@ function estimateTokens(text) {
 }
 function outputUsage(value) {
   const usage = value && typeof value === "object" ? value : {};
+  if (typeof usage.candidatesTokenCount === "number" && usage.candidatesTokenCount > 0)
+    return { output: usage.candidatesTokenCount, reasoning: 0 };
   const output = usage.completion_tokens ?? usage.output_tokens;
   if (typeof output !== "number" || output <= 0)
     return;
@@ -391,6 +463,51 @@ function throughputMeter(startedAt = performance.now()) {
   };
 }
 
+// shared/completion.ts
+function isObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function object(value) {
+  return isObject(value) ? value : {};
+}
+function array(value) {
+  return Array.isArray(value) ? value.map(object) : [];
+}
+function string(value) {
+  return typeof value === "string" ? value : "";
+}
+var GEMINI_BLOCK_REASONS = [
+  "SAFETY",
+  "RECITATION",
+  "BLOCKLIST",
+  "PROHIBITED_CONTENT",
+  "SPII",
+  "MODEL_ARMOR",
+  "IMAGE_SAFETY",
+  "IMAGE_PROHIBITED_CONTENT",
+  "IMAGE_RECITATION"
+];
+function geminiContent(response) {
+  const candidates = array(response.candidates);
+  const candidate = candidates.find((item) => item.index === 0) ?? candidates.find((item) => item.index === undefined);
+  const parts = array(object(candidate?.content).parts);
+  const blocked = string(object(response.promptFeedback).blockReason);
+  let finish = string(candidate?.finishReason);
+  if (blocked && blocked !== "BLOCK_REASON_UNSPECIFIED" || GEMINI_BLOCK_REASONS.includes(finish))
+    finish = "content_filter";
+  else if (finish === "STOP")
+    finish = "stop";
+  else if (finish === "MAX_TOKENS")
+    finish = "length";
+  else if (finish === "FINISH_REASON_UNSPECIFIED")
+    finish = "";
+  return {
+    text: parts.filter((part) => part.thought !== true).map((part) => string(part.text)).join(""),
+    thinking: parts.some((part) => part.thought === true),
+    finish
+  };
+}
+
 // shared/detect-request.ts
 function requestEndpoint(config) {
   let url;
@@ -399,12 +516,16 @@ function requestEndpoint(config) {
   } catch {
     throw new Error("Base URL must be a valid HTTP or HTTPS URL.");
   }
-  if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+  if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.hash) {
     throw new Error("Base URL must use HTTP or HTTPS without credentials, a query, or a fragment.");
   }
+  if (config.format === "gemini")
+    return geminiEndpoint(url, config.model, config.stream);
+  if (url.search)
+    throw new Error("Base URL must use HTTP or HTTPS without credentials, a query, or a fragment.");
   const suffix = config.format === "responses" ? "/responses" : config.format === "anthropic" ? "/messages" : "/chat/completions";
   const path = url.pathname.replace(/\/+$/, "");
-  if (/\/(responses|messages|chat\/completions)$/.test(path) && !path.endsWith(suffix)) {
+  if (geminiMethod.test(path) || /\/(responses|messages|chat\/completions)$/.test(path) && !path.endsWith(suffix)) {
     throw new Error("The endpoint in --baseurl does not match --api.");
   }
   url.pathname = path.endsWith(suffix) ? path : (path || "/v1") + suffix;
@@ -419,20 +540,10 @@ function errorMessage(error, key = "") {
 }
 var record = (value) => value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
 var items = (value) => Array.isArray(value) ? value.map(record) : [];
-var string = (value) => typeof value === "string" ? value : "";
-var responseText = (data) => items(data.output).filter((item) => item.type === "message").flatMap((item) => items(item.content)).filter((part) => part.type === "output_text").map((part) => string(part.text)).join("");
+var string2 = (value) => typeof value === "string" ? value : "";
+var responseText = (data) => items(data.output).filter((item) => item.type === "message").flatMap((item) => items(item.content)).filter((part) => part.type === "output_text").map((part) => string2(part.text)).join("");
 function buildDetectRequest(config, prompt) {
-  const headers = {
-    "Content-Type": "application/json",
-    Accept: config.stream ? "text/event-stream" : "application/json"
-  };
-  if (config.format === "anthropic") {
-    headers["x-api-key"] = config.apiKey;
-    headers["anthropic-version"] = "2023-06-01";
-    if (sendsSpeed(config))
-      headers["anthropic-beta"] = SPEED_BETA;
-  } else
-    headers.Authorization = `Bearer ${config.apiKey}`;
+  const headers = completionHeaders(config, config.apiKey, config.stream ?? true);
   const body = completionBody(config, prompt);
   if (config.format === "responses")
     delete body.max_output_tokens;
@@ -465,12 +576,15 @@ async function requestSample(options, challenge, signal, update) {
   let meter;
   const report = () => update({ ...sample });
   const metadata = (data) => {
-    if (typeof data.model === "string")
-      sample.responseModel = data.model;
-    if (typeof data.id === "string")
-      sample.responseId = data.id;
-    if (data.usage)
-      usage = { ...usage, ...record(data.usage) };
+    const model = config.format === "gemini" ? data.modelVersion : data.model;
+    const id = config.format === "gemini" ? data.responseId : data.id;
+    if (typeof model === "string")
+      sample.responseModel = model;
+    if (typeof id === "string")
+      sample.responseId = id;
+    const counts = config.format === "gemini" ? data.usageMetadata : data.usage;
+    if (counts)
+      usage = { ...usage, ...record(counts) };
   };
   const acceptText = (text, final = false) => {
     sample.rawText = text;
@@ -492,7 +606,7 @@ async function requestSample(options, challenge, signal, update) {
   };
   const upstreamError = (data) => {
     if (data.error || data.type === "error") {
-      throw new Error(`Upstream error: ${string(data.error?.message) || string(data.message) || string(data.error) || "Request failed."}`);
+      throw new Error(`Upstream error: ${string2(data.error?.message) || string2(data.message) || string2(data.error) || "Request failed."}`);
     }
   };
   const event = (frame) => {
@@ -519,7 +633,7 @@ async function requestSample(options, challenge, signal, update) {
       if (choice?.delta?.reasoning_content || choice?.delta?.reasoning)
         meter?.reasoning();
       if (choice?.finish_reason)
-        finish = string(choice.finish_reason);
+        finish = string2(choice.finish_reason);
       if (typeof choice?.delta?.content === "string")
         appendText(choice.delta.content);
     } else if (config.format === "anthropic") {
@@ -528,22 +642,32 @@ async function requestSample(options, challenge, signal, update) {
       if (["thinking", "redacted_thinking"].includes(data.content_block?.type) || data.delta?.type === "thinking_delta")
         meter?.reasoning();
       if (data.type === "content_block_start" && data.content_block?.type === "text")
-        appendText(string(data.content_block.text));
+        appendText(string2(data.content_block.text));
       if (data.type === "content_block_delta" && data.delta?.type === "text_delta")
-        appendText(string(data.delta.text));
+        appendText(string2(data.delta.text));
       if (data.type === "message_delta")
-        finish = string(data.delta?.stop_reason) || finish;
+        finish = string2(data.delta?.stop_reason) || finish;
       if (data.type === "message_stop")
         terminal = true;
+    } else if (config.format === "gemini") {
+      const content = geminiContent(data);
+      if (content.thinking)
+        meter?.reasoning();
+      if (content.finish) {
+        finish = content.finish;
+        terminal = true;
+      }
+      if (content.text && finish !== "content_filter")
+        appendText(content.text);
     } else {
       if (data.type === "response.created" || data.type === "response.in_progress")
         metadata(record(data.response));
-      if (string(data.type).startsWith("response.reasoning"))
+      if (string2(data.type).startsWith("response.reasoning"))
         meter?.reasoning();
       if (data.type === "response.output_text.delta")
-        appendText(string(data.delta));
+        appendText(string2(data.delta));
       if (data.type === "response.output_text.done" && !sample.rawText)
-        acceptText(string(data.text), true);
+        acceptText(string2(data.text), true);
       if (data.type === "response.output_item.done" && !sample.rawText) {
         acceptText(responseText({ output: [data.item] }), true);
       }
@@ -553,13 +677,13 @@ async function requestSample(options, challenge, signal, update) {
         const response = record(data.response);
         metadata(response);
         terminal = true;
-        finish = string(response.status) || "completed";
+        finish = string2(response.status) || "completed";
         const full = responseText(response);
         if (full && !truncated)
           acceptText(full, true);
       }
       if (data.type === "response.failed" || data.type === "response.incomplete") {
-        throw new Error(`Responses request did not complete: ${string(data.response?.error?.message) || string(data.response?.incomplete_details?.reason) || data.type}.`);
+        throw new Error(`Responses request did not complete: ${string2(data.response?.error?.message) || string2(data.response?.incomplete_details?.reason) || data.type}.`);
       }
     }
     if (["refusal", "content_filter"].includes(finish))
@@ -568,7 +692,8 @@ async function requestSample(options, challenge, signal, update) {
   report();
   try {
     combined.throwIfAborted();
-    const { url, headers, body } = buildDetectRequest(config, challenge.prompt);
+    const prompt = options.renderPrompt ? await options.renderPrompt(challenge.prompt) : challenge.prompt;
+    const { url, headers, body } = buildDetectRequest(config, prompt);
     const init = {
       method: "POST",
       headers,
@@ -584,7 +709,7 @@ async function requestSample(options, challenge, signal, update) {
       let detail = body;
       try {
         const data = record(JSON.parse(body));
-        detail = string(data.error?.message) || string(data.message) || body;
+        detail = string2(data.error?.message) || string2(data.message) || body;
       } catch {}
       throw new Error(`HTTP ${response.status}: ${detail || response.statusText}`);
     }
@@ -646,18 +771,23 @@ async function requestSample(options, challenge, signal, update) {
       let text;
       if (config.format === "responses") {
         text = responseText(data);
-        finish = string(data.status);
+        finish = string2(data.status);
         terminal = finish === "completed";
       } else if (config.format === "anthropic") {
-        text = items(data.content).filter((part) => part.type === "text").map((part) => string(part.text)).join("");
-        finish = string(data.stop_reason);
+        text = items(data.content).filter((part) => part.type === "text").map((part) => string2(part.text)).join("");
+        finish = string2(data.stop_reason);
         terminal = true;
+      } else if (config.format === "gemini") {
+        const content = geminiContent(data);
+        text = content.text;
+        finish = content.finish;
+        terminal = !!finish;
       } else {
         const choice = items(data.choices)[0];
         if (choice?.message?.refusal)
           throw new Error("The model refused the request.");
-        text = string(choice?.message?.content);
-        finish = string(choice?.finish_reason);
+        text = string2(choice?.message?.content);
+        finish = string2(choice?.finish_reason);
         terminal = true;
       }
       if (["refusal", "content_filter"].includes(finish))
@@ -834,7 +964,18 @@ function rankSharedNumbers(numbers, artifact) {
     throw new Error("排名计算产生无效数值，请刷新后重试");
   return ranking;
 }
-var SEQUENCE_LIMITS = { autocorrelation: -0.23, small_step_share: 0.05 };
+var SEQUENCE_LIMITS = { autocorrelation: -0.23, small_step_share: 0.05, nearby_pair_share: 0.07 };
+function nearbyPairShare(numbers) {
+  let close = 0, pairs = 0;
+  for (let lag = 1;lag <= 3; lag++) {
+    for (let i = lag;i < numbers.length; i++) {
+      if (Math.abs(numbers[i] - numbers[i - lag]) <= 20)
+        close++;
+      pairs++;
+    }
+  }
+  return close / pairs;
+}
 function sequenceShape(numbers) {
   const shapes = numbers.map((n) => {
     const m = mean2(n), variance = mean2(n.map((x) => (x - m) ** 2)), steps = n.slice(1).map((x, i) => x - n[i]);
@@ -847,7 +988,7 @@ function sequenceShape(numbers) {
   return {
     autocorrelation,
     small_step_share,
-    model_like: autocorrelation <= SEQUENCE_LIMITS.autocorrelation || small_step_share <= SEQUENCE_LIMITS.small_step_share
+    model_like: autocorrelation <= SEQUENCE_LIMITS.autocorrelation || small_step_share <= SEQUENCE_LIMITS.small_step_share || median(numbers.map(nearbyPairShare)) <= SEQUENCE_LIMITS.nearby_pair_share
   };
 }
 function analyzeSharedOutputs(outputs, bank, artifact, options = {}) {
@@ -866,7 +1007,8 @@ function analyzeSharedOutputs(outputs, bank, artifact, options = {}) {
     };
   });
   const used = diagnostics.filter((d) => d.accepted).length;
-  const accepted = parsed.filter((_, i) => diagnostics[i].accepted);
+  const scored = parsed.map((numbers, i) => requestedNumbers(numbers, outputs[i].expected_count));
+  const accepted = scored.filter((_, i) => diagnostics[i].accepted);
   const sequence = used ? sequenceShape(accepted) : null;
   const common = {
     probability: null,
@@ -944,7 +1086,7 @@ function analyzeSharedOutputs(outputs, bank, artifact, options = {}) {
     };
   if (!sequence.model_like)
     return notModel;
-  const ranking = rankSharedNumbers(parsed, artifact);
+  const ranking = rankSharedNumbers(scored, artifact);
   const probabilities = calibrateRanking(ranking, artifact);
   const order = artifact.model_ids.map((_, i) => i).sort((i, j) => ranking[j] - ranking[i]);
   const results = order.map((i) => ({
@@ -1130,7 +1272,7 @@ function analyzeOutputs(outputs, bank, detector, strict) {
 }
 
 // sdk/ts/src/config.ts
-var FORMATS = { responses: "responses", chat_completions: "openai", messages: "anthropic" };
+var FORMATS = { responses: "responses", chat_completions: "openai", messages: "anthropic", gemini: "gemini" };
 function detectOptions(input) {
   const baseUrl = String(input.baseUrl ?? "").trim(), apiKey = String(input.apiKey ?? "").trim();
   const model = String(input.model ?? "").trim();
@@ -1138,7 +1280,7 @@ function detectOptions(input) {
     throw new Error("base_url, api_key, and model are required.");
   const api = input.api ?? "responses";
   if (!Object.hasOwn(FORMATS, api))
-    throw new Error("api must be responses, chat_completions, or messages.");
+    throw new Error("api must be responses, chat_completions, messages, or gemini.");
   const serviceTier = input.serviceTier ?? "default";
   if (!SERVICE_TIERS.includes(serviceTier))
     throw new Error("service_tier must be flex, default, fast, or ultrafast.");

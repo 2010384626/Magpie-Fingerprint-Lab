@@ -11,7 +11,7 @@ code that ships with the plugin or was ported into it.
 
 Used in two ways:
 
-1. **Vendored, unmodified** — `vendor/lmfpd-sdk/` is the published `lmfpd-sdk` 0.2.0 package
+1. **Vendored, unmodified** — `vendor/lmfpd-sdk/` is the published `lmfpd-sdk` 0.2.1 package
    (`index.js`, `package.json`, `README.md`, `LICENSE`). It provides challenge generation, request
    construction, number parsing and the detector that scores replies. When a newer version is
    published, the plugin can download it from the npm registry into its data directory

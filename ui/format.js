@@ -187,14 +187,14 @@ export function statsLine(sample, { now = Date.now() } = {}) {
   return parts.join(" · ");
 }
 
-export const apiLabel = (api) => ({ auto: t("api.auto"), chat_completions: "Chat Completions", responses: "Responses", messages: "Messages" }[api] || api || "—");
-export const apiShort = (api) => ({ auto: t("api.auto"), chat_completions: "Chat", responses: "Responses", messages: "Messages" }[api] || api || "—");
+export const apiLabel = (api) => ({ auto: t("api.auto"), chat_completions: "Chat Completions", responses: "Responses", messages: "Messages", gemini: "Gemini" }[api] || api || "—");
+export const apiShort = (api) => ({ auto: t("api.auto"), chat_completions: "Chat", responses: "Responses", messages: "Messages", gemini: "Gemini" }[api] || api || "—");
 export function protocolIssueOf(item) {
   if (item?.protocolIssue) return item.protocolIssue;
-  const legacy = /^provider .+ has no (messages|responses|chat_completions) endpoint$/i.exec(item?.error || "");
+  const legacy = /^provider .+ has no (messages|responses|chat_completions|gemini) endpoint$/i.exec(item?.error || "");
   return legacy ? { stage: "configuration", api: legacy[1].toLowerCase() } : null;
 }
-export const clientLabel = (client) => ({ standard: t("client.standard"), "claude-code": "Claude Code", codex: "Codex", match: t("client.match") }[client] || client || "—");
+export const clientLabel = (client) => ({ standard: t("client.standard"), "claude-code": "Claude Code", codex: "Codex", antigravity: "Antigravity", match: t("client.match") }[client] || client || "—");
 
 // 提示词语言的名字一律用界面语言说：中文界面是“英文”，英文界面是 “English”。
 // bootstrap 的 langs 带着 { zh, en } 两个名字就用它，否则用自己的文案表。
@@ -264,8 +264,32 @@ export const enabledMembers = (group) => (group?.members || []).filter((member) 
 
 export const clone = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
 
-// 推理强度固定五档，默认 medium；提示词语言不由界面决定（永远随机），所以这里没有 lang。
+// 推理强度存统一的五档值，默认 medium；提示词语言不由界面决定（永远随机），所以这里没有 lang。
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+// 引擎没给 efforts 时各内置客户端的叫法（和 lib/engine/clients.mjs 一致）。
+const BUILTIN_EFFORTS = {
+  standard: [["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Xhigh"], ["max", "Max"]],
+  "claude-code": [["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra"], ["max", "Max"]],
+  codex: [["low", "Light"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra High"], ["max", "Max"]],
+  antigravity: [["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra High"]],
+};
+const capital = (value) => value.charAt(0).toUpperCase() + value.slice(1);
+const MATCH_BY_API = { messages: "claude-code", responses: "codex", chat_completions: "standard", gemini: "antigravity" };
+
+/**
+ * 某个客户端（和协议）下可选的推理强度：[{ value, label }]，label 是该客户端界面上的叫法，首字母大写。
+ * match 按协议换成对应的客户端（协议为自动时按标准）；Gemini 协议没有 max。
+ */
+export function effortOptions(client, api) {
+  const id = client === "match" ? (MATCH_BY_API[api] || "standard") : client || "standard";
+  const profile = (state.clients || []).find((item) => item?.id === id);
+  let list = Array.isArray(profile?.efforts) && profile.efforts.length
+    ? profile.efforts.filter((item) => EFFORTS.includes(item?.value)).map((item) => ({ value: item.value, label: String(item.label || capital(item.value)) }))
+    : (BUILTIN_EFFORTS[id] || BUILTIN_EFFORTS.standard).map(([value, label]) => ({ value, label }));
+  if (api === "gemini") list = list.filter((item) => item.value !== "max");
+  return list.length ? list : BUILTIN_EFFORTS.standard.map(([value, label]) => ({ value, label }));
+}
+export const effortLabel = (config) => effortOptions(config.client, config.api).find((item) => item.value === config.effort)?.label || config.effort;
 export const DEFAULT_CONFIG = {
   api: "auto", client: "standard", clientMode: "lite", effort: "medium", serviceTier: "default",
   stream: true, parallel: true, lenient: true, autoVerify: true, rounds: 1, timeoutSec: 120,
@@ -286,7 +310,7 @@ export function configSummary(config) {
   parts.push(c.parallel ? t("cfg.sum.parallel") : t("cfg.sum.serial"));
   parts.push(c.lenient ? t("cfg.sum.lenient") : t("cfg.sum.strict"));
   parts.push(t("cfg.sum.rounds", { n: c.rounds }));
-  parts.push(`effort ${c.effort}`);
+  parts.push(`effort ${effortLabel(c)}`);
   if (c.serviceTier && c.serviceTier !== "default") parts.push(c.serviceTier);
   return parts.join(" · ");
 }

@@ -13,7 +13,7 @@
   用三条数字样本比对模型指纹，在同一张看板上比较不同路由的结果。
 </p>
 
-<p align="center" style="text-align: center;"><a href="https://www.npmjs.com/package/magpie-fingerprint-lab"><img src="https://img.shields.io/badge/npm-v0.1.1-8c9eff?labelColor=1f2328" alt="npm"></a> <a href="https://usemagpie.ai"><img src="https://img.shields.io/badge/magpie-%E2%89%A50.1.1340-8c9eff?labelColor=1f2328" alt="magpie"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-8c9eff?labelColor=1f2328" alt="license"></a></p>
+<p align="center" style="text-align: center;"><a href="https://www.npmjs.com/package/magpie-fingerprint-lab"><img src="https://img.shields.io/badge/npm-v0.1.2-8c9eff?labelColor=1f2328" alt="npm"></a> <a href="https://usemagpie.ai"><img src="https://img.shields.io/badge/magpie-%E2%89%A50.1.1340-8c9eff?labelColor=1f2328" alt="magpie"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-8c9eff?labelColor=1f2328" alt="license"></a></p>
 
 <p align="center" style="text-align: center;"><a href="#快速上手"><b>安装</b></a> · <a href="#功能">界面预览</a> · <a href="#按供应商或路由组检测">开始检测</a> · <a href="#读懂结果">读懂结果</a> · <a href="#隐私与用量">隐私与用量</a> · <a href="README.md">English</a> · <b>简体中文</b></p>
 
@@ -92,9 +92,11 @@ magpie plugin add <插件目录>                                 # 从本机文�
 
 <img src="docs/images/schedules.png" width="900" alt="定时检测：编辑任务的间隔、抖动、时段和每日上限">
 
-### 覆盖规则
+### 预设与覆盖
 
 预设是一组检测配置（接口协议、客户端方式、推理强度、轮数、超时等），内置“标准快测”“严格复核”“编程客户端”三个，也可以自建。
+
+接口协议选“自动”时，如果客户端方式选了具体的客户端，优先用它对应的协议：Claude Code 用 Messages，Codex 用 Responses，Antigravity 用 Gemini API；供应商不支持该协议时，改用 magpie 中为它设定的协议。若上游以“协议不受支持”拒绝请求，插件会自动换一种协议重测，并在结果中注明。客户端方式选“按协议匹配”则反过来，按最终使用的协议选对应的客户端，Chat Completions 配标准 API。
 
 覆盖规则为某个供应商或某些模型固定几项配置，优先级高于预设。比如某个中转只开放 Chat 接口，就为它固定接口协议；希望 Opus 系列多测几轮，就用 `claude-opus-*` 为这类模型固定轮数。模型名支持 `*` 通配。生效配置按以下顺序叠加，后者覆盖前者：
 
@@ -106,7 +108,8 @@ magpie plugin add <插件目录>                                 # 从本机文�
 
 ### 还有
 
-- **客户端预设**：让请求带上 Claude Code 或 Codex 的请求特征，观察中转是否对不同客户端区别对待。
+- **四种接口协议**：Chat Completions、Responses、Messages、Gemini API。
+- **客户端预设**：让请求带上 Claude Code、Codex 或 Antigravity 的请求特征。
 - **参考库更新**：参考库与检测器 SDK 自动检查更新（可关闭），新库验证通过后才替换旧库。
 - **界面**：中文与英文，浅色、深色或跟随系统。
 
@@ -119,9 +122,11 @@ magpie plugin add <插件目录>                                 # 从本机文�
 | **同家族不同型号** | 更像同一型号线的另一个快照或修订版本 |
 | **不符** | 第一名与声称的模型不属于同一型号线 |
 | **不在参考库** | 声称的模型不在参考库中，只能列出最接近的候选 |
-| **检测失败** | 请求失败、协议不受支持，或没有可评分的样本 |
+| **检测失败** | 请求失败、协议不受支持（协议选“自动”时会先换一种协议重试），或没有可评分的样本 |
 
 多轮检测时，第一名取各轮第一名的多数，置信度取各轮平均值。
+
+协议选“自动”且原协议被上游拒绝时，结论下方的说明会附上提示，如“原选中的 Messages 协议不受支持，已自动改用 Chat Completions 协议”，判定依据的是换协议后的样本。
 
 结论是参考库范围内的相对排名。库外模型、微调或量化后的模型、加了系统提示词或改写请求的中转，都可能影响排名；遇到“不符”时，换个时段多测几轮，结合趋势判断。
 

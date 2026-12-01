@@ -5,7 +5,7 @@ import { api } from "../api.js";
 import { state, on, emit, providerById, upsert } from "../store.js";
 import { saveSettings, applyItem, removeItem, setList, checkBank, reloadBootstrap, applyProviders } from "../actions.js";
 import { mountBankField } from "../bankfield.js";
-import { relTime, fmtTime, fmtFull, channelName, configSummary, apiLabel, clone, EFFORTS, normalizeConfig, langName, clientLabel, providerRef, providerRefText } from "../format.js";
+import { relTime, fmtTime, fmtFull, channelName, configSummary, apiLabel, clone, effortOptions, normalizeConfig, langName, clientLabel, providerRef, providerRefText } from "../format.js";
 import {
   button, select, segmented, toggle, tabs, toast, dialog, confirmDialog, field, empty, passwordInput, kvEditor, menuButton, goneTag,
 } from "../components/ui.js";
@@ -14,7 +14,7 @@ import { configForm } from "../components/config.js";
 const TABS = ["providers", "presets", "clients", "bank", "runtime"];
 // 客户端卡片哪些是展开的：页面开着的时候记在内存里，默认全部收起。
 const openClients = new Set();
-const APIS = ["chat_completions", "responses", "messages"];
+const APIS = ["chat_completions", "responses", "messages", "gemini"];
 
 const validUrl = (value) => {
   try {
@@ -31,7 +31,7 @@ function openProviderEditor(existing) {
   const name = h("input", { class: "input", type: "text", value: existing?.name || "", maxLength: 60, placeholder: t("prov.name.placeholder") });
   const urlInputs = Object.fromEntries(APIS.map((apiName) => [apiName, h("input", {
     class: "input mono", type: "url", value: endpoints[apiName] || "", spellcheck: false, autocomplete: "off",
-    placeholder: apiName === "messages" ? "https://api.example.com/v1/messages" : apiName === "responses" ? "https://api.example.com/v1/responses" : "https://api.example.com/v1/chat/completions",
+    placeholder: apiName === "messages" ? "https://api.example.com/v1/messages" : apiName === "responses" ? "https://api.example.com/v1/responses" : apiName === "gemini" ? "https://api.example.com/v1beta" : "https://api.example.com/v1/chat/completions",
   })]));
   const defaultApi = select({ value: existing?.defaultApi || "chat_completions", options: APIS.map((a) => ({ value: a, label: apiLabel(a) })) });
 
@@ -111,7 +111,8 @@ function openProviderEditor(existing) {
         field(t("prov.defaultApi"), defaultApi, t("prov.defaultApi.hint")),
         field("Chat Completions URL", urlInputs.chat_completions, "", { full: true }),
         field("Responses URL", urlInputs.responses, "", { full: true }),
-        field("Messages URL", urlInputs.messages, t("prov.endpoint.hint"), { full: true })),
+        field("Messages URL", urlInputs.messages, "", { full: true }),
+        field("Gemini API URL", urlInputs.gemini, t("prov.endpoint.hint"), { full: true })),
       h("div", { class: "field" }, h("span", { class: "field-label", text: t("prov.keys") }), keptRows, newRows,
         h("div", {}, button(t("prov.key.add"), { icon: "plus", sm: true, variant: "ghost", onClick: () => addKeyRow().focus() })),
         h("div", { class: "field-hint", text: t("prov.keys.hint") })),
@@ -429,12 +430,12 @@ function openPresetEditor(existing, seed) {
 }
 
 const PATCH_FIELDS = [
-  ["api", () => [["auto", t("api.auto")], ["chat_completions", "Chat Completions"], ["responses", "Responses"], ["messages", "Messages"]]],
-  ["client", () => [["standard", t("client.standard")], ["claude-code", "Claude Code"], ["codex", "Codex"], ["match", t("client.match")]]],
+  ["api", () => [["auto", t("api.auto")], ["chat_completions", "Chat Completions"], ["responses", "Responses"], ["messages", "Messages"], ["gemini", "Gemini"]]],
+  ["client", () => [["standard", t("client.standard")], ["claude-code", "Claude Code"], ["codex", "Codex"], ["antigravity", "Antigravity"], ["match", t("client.match")]]],
   ["clientMode", () => [["lite", "lite"], ["full", "full"]]],
   ["serviceTier", () => [["default", t("cfg.tier.default")], ["flex", "Flex"], ["fast", "Fast"], ["ultrafast", "Ultrafast"]]],
   ["rounds", () => [1, 2, 3, 4, 5].map((n) => [n, String(n)])],
-  ["effort", () => EFFORTS.map((level) => [level, level])],
+  ["effort", () => effortOptions("standard").map((item) => [item.value, item.label])],
   ["stream", () => [[true, t("common.on")], [false, t("common.offState")]]],
   ["parallel", () => [[true, t("common.on")], [false, t("common.offState")]]],
   ["lenient", () => [[true, t("common.on")], [false, t("common.offState")]]],

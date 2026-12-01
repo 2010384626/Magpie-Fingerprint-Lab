@@ -455,6 +455,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
 .verdict-banner .verdict { font-size: 13px; }
 .verdict-name { font: 400 clamp(28px, 3.2vw, 40px)/1.05 var(--font-serif); letter-spacing: -.02em; overflow-wrap: anywhere; }
 .verdict-reason { grid-area: reason; color: var(--text-2); overflow-wrap: anywhere; }
+.verdict-fallback { margin-left: 0.6em; color: var(--verdict-weak); }
 .verdict-field { grid-area: field; display: flex; flex-direction: column; gap: 4px; }
 .verdict-field canvas.lf { height: 64px; }
 .verdict-field .cap { font: 10px/1.2 var(--font-mono); color: var(--text-3); display: flex; justify-content: space-between; }
