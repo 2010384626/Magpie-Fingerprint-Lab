@@ -2,13 +2,41 @@
 import { add, h, icon, mount as fill } from "../dom.js";
 import { t, presetName } from "../i18n.js";
 import { api } from "../api.js";
-import { state, on, isActive, providerById, presetById } from "../store.js";
+import { state, on, isActive, providerById, presetById, local } from "../store.js";
 import { lineField } from "../linefield.js";
-import { SEVERITY, ABNORMAL, relTime, fmtPct, fmtTime, DEFAULT_CONFIG, routingLabel, memberLabel, memberUsable, memberWhyNot } from "../format.js";
-import { button, select, toast, dialog, field, skeleton, empty, errorState, verdictBadge, statusBadge, keyControl } from "../components/ui.js";
+import { SEVERITY, ABNORMAL, isAbnormal, relTime, fmtPct, fmtTime, DEFAULT_CONFIG, routingLabel, memberLabel, memberUsable, memberWhyNot } from "../format.js";
+import { button, select, toast, dialog, field, skeleton, empty, errorState, verdictBadge, statusBadge } from "../components/ui.js";
 import { adoptBatch } from "./detect.js";
 
-const ui = { abnormal: false, providerId: "", q: "", collapsed: new Set() };
+// 收起的分组存到浏览器本地，刷新后保持：路由组的键是 group:<id>，供应商的键是供应商 id。
+function loadCollapsed() {
+  try {
+    const list = JSON.parse(local.get("board.collapsed") || "[]");
+    return new Set(Array.isArray(list) ? list.filter((item) => typeof item === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+const ui = { abnormal: false, providerId: "", q: "", stat: "", collapsed: loadCollapsed() };
+// 顶部汇总的方块也是筛选：点一下只看这一类，再点一下取消。和顶部汇总的口径一致（已下线的不算）。
+const STAT_OF = { match: "match", weak: "doubt", family: "doubt", mismatch: "mismatch", unlisted: "other", failed: "other" };
+const statOf = (item) => (item?.last?.verdict ? STAT_OF[item.last.verdict] || "other" : "never");
+function statOk(item) {
+  if (!ui.stat) return true;
+  if (item.delisted) return false;
+  const kind = statOf(item);
+  return ui.stat === "checked" ? kind !== "never" : kind === ui.stat;
+}
+const saveCollapsed = () => local.set("board.collapsed", JSON.stringify([...ui.collapsed]));
+// 每栏标题右侧的“全部收起 / 全部展开”：{ btn, keys }，单个分组开合后跟着刷新文字。
+let heads = [];
+function paintHead(head) {
+  const anyOpen = head.keys.some((key) => !ui.collapsed.has(key));
+  head.btn.replaceChildren(icon(anyOpen ? "up" : "down", 14), h("span", { text: t(anyOpen ? "board.collapseAll" : "board.expandAll") }));
+  head.btn.setAttribute("aria-label", `${head.label} · ${t(anyOpen ? "board.collapseAll" : "board.expandAll")}`);
+  head.btn.dataset.open = anyOpen ? "1" : "0";
+}
+const syncHeads = () => heads.forEach(paintHead);
 
 function stripColumns(cell) {
   let recent = Array.isArray(cell.recent) ? cell.recent.filter(Boolean) : [];
@@ -47,18 +75,34 @@ function openCheckup(provider) {
     if (value) for (const model of models) chosen.add(model.id);
     paint();
   };
-  let keyId = "";
-  const keyBox = keyControl({ provider, value: "", onChange: (id) => {
-    keyId = id;
-  } });
+  // 密钥：多把时列出来让用户勾选。一把不勾 = 自动（第一把可用的）；勾一把 = 只用它；勾多把 = 模型按顺序轮流分给勾选的密钥。
+  const allKeys = provider.kind !== "gateway" ? provider.keys || [] : [];
+  const pickedKeys = new Set();
+  const keyHint = h("p", { class: "note" });
+  const paintKeys = () => {
+    keyHint.textContent = pickedKeys.size === 0 ? t("checkup.keys.auto") : pickedKeys.size === 1 ? t("checkup.keys.one") : t("checkup.keys.spread", { n: pickedKeys.size });
+  };
+  const keyList = allKeys.length >= 2 ? h("div", { class: "member-list", role: "group", "aria-label": t("detect.key") }, allKeys.map((key) => {
+    const box = h("input", { type: "checkbox", class: "check", disabled: Boolean(key.off) });
+    box.addEventListener("change", () => {
+      if (box.checked) pickedKeys.add(key.id);
+      else pickedKeys.delete(key.id);
+      paintKeys();
+    });
+    return h("label", { class: `member-row${key.off ? " disabled off" : ""}` }, box,
+      h("span", { class: "name ellipsis", text: key.name || t("detect.keyUnnamed") }),
+      h("span", { class: "mono faint grow ellipsis", text: key.hint || "…" }),
+      key.off ? h("span", { class: "chip off", text: t("checkup.keys.off") }) : key.concurrency ? h("span", { class: "small faint", text: t("detect.keyCap", { n: key.concurrency }) }) : null);
+  })) : null;
+  paintKeys();
   const startBtn = button(t("checkup.start"), { variant: "primary", icon: "play", onClick: async () => {
     const body = { providerId: provider.id };
     if (presetId) body.presetId = presetId;
     if (chosen.size !== models.length) body.models = [...chosen];
-    // 体检接口不带密钥；指定了某一把时改走 POST api/runs（来源仍记为体检）。
-    const result = keyId
-      ? await api.startRuns({ targets: models.filter((model) => chosen.has(model.id)).map((model) => ({ providerId: provider.id, model: model.id, keyId })), ...(presetId ? { presetId } : {}), origin: "checkup" })
-      : await api.checkup(body);
+    const keyIds = allKeys.filter((key) => pickedKeys.has(key.id) && !key.off).map((key) => key.id);
+    if (keyIds.length === 1) body.keyId = keyIds[0];
+    else if (keyIds.length > 1) body.keyIds = keyIds;
+    const result = await api.checkup(body);
     adoptBatch(result?.runs || [], result?.batchId, { openDetect: dlg.el.open });
     toast(t("checkup.started", { n: result?.runs?.length ?? chosen.size }), "ok");
     dlg.close();
@@ -73,7 +117,7 @@ function openCheckup(provider) {
           paint();
         },
       })),
-      keyBox.mode === "select" ? field(t("detect.key"), keyBox.el) : null,
+      keyList ? h("div", { class: "stack gap-6" }, h("span", { class: "field-label", text: t("checkup.keys") }), keyList, keyHint) : null,
       h("div", { class: "stack" },
         h("div", { class: "row" }, h("span", { class: "field-label grow", text: t("checkup.models", { n: models.length }) }),
           button(t("common.all"), { sm: true, variant: "ghost", onClick: () => setAll(true) }),
@@ -153,6 +197,8 @@ export function mount(root) {
 
   const abnormalBtn = button(t("board.onlyAbnormal"), { sm: true, onClick: () => {
     ui.abnormal = !ui.abnormal;
+    // “仅看异常”和汇总方块的筛选二选一。
+    if (ui.abnormal) ui.stat = "";
     abnormalBtn.setAttribute("aria-pressed", ui.abnormal ? "true" : "false");
     abnormalBtn.classList.toggle("btn-primary", ui.abnormal);
     render();
@@ -222,17 +268,19 @@ export function mount(root) {
       fill(body, errorState(t("board.loadFailed"), error, () => load(false)));
       return;
     }
+    // 已下线的格子照常画出来，但不计入顶部汇总。
     const cells = allCells();
-    const checked = cells.filter((cell) => cell.last && cell.last.verdict);
+    const counted = cells.filter((cell) => !cell.delisted);
+    const checked = counted.filter((cell) => cell.last && cell.last.verdict);
     const count = (set) => checked.filter((cell) => set.includes(cell.last.verdict)).length;
     const other = count(["unlisted", "failed"]);
-    fill(summary, h("div", { class: "summary" },
-      stat(t("board.sum.checked"), checked.length, ""),
-      stat(t("board.sum.match"), count(["match"]), "match"),
-      stat(t("board.sum.doubt"), count(["weak", "family"]), "weak"),
-      stat(t("board.sum.mismatch"), count(["mismatch"]), "mismatch"),
-      other ? stat(t("board.sum.other"), other, "unlisted") : null,
-      stat(t("board.sum.never"), cells.length - checked.length, "none")));
+    fill(summary, h("div", { class: "summary", role: "group", "aria-label": t("board.statFilter") },
+      stat(t("board.sum.checked"), checked.length, "", "checked"),
+      stat(t("board.sum.match"), count(["match"]), "match", "match"),
+      stat(t("board.sum.doubt"), count(["weak", "family"]), "weak", "doubt"),
+      stat(t("board.sum.mismatch"), count(["mismatch"]), "mismatch", "mismatch"),
+      other || ui.stat === "other" ? stat(t("board.sum.other"), other, "unlisted", "other") : null,
+      stat(t("board.sum.never"), counted.length - checked.length, "none", "never")));
     updated.textContent = data?.updatedAt ? t("board.updatedAt", { when: fmtTime(data.updatedAt) }) : "";
 
     // 路由组：看板接口带了就用它的（含每个成员的最近结果）；还没带时用 bootstrap 里的成员表画“未检测”的空格。
@@ -245,14 +293,16 @@ export function mount(root) {
     const q = ui.q.trim().toLowerCase();
     const visible = cells.filter((cell) => {
       if (ui.providerId && cell.providerId !== ui.providerId) return false;
-      if (ui.abnormal && !(cell.last && ABNORMAL.has(cell.last.verdict))) return false;
+      if (ui.abnormal && !(isAbnormal(cell))) return false;
+      if (!statOk(cell)) return false;
       if (q && !`${cell.model} ${cell.providerName} ${cell.last?.topName || ""}`.toLowerCase().includes(q)) return false;
       return true;
     });
     // 同样的筛选（仅看异常 / 供应商 / 搜索）也作用在路由组的成员上。
     const memberOk = (group, member) => {
       if (ui.providerId && member.providerId !== ui.providerId) return false;
-      if (ui.abnormal && !(member.last && ABNORMAL.has(member.last.verdict))) return false;
+      if (ui.abnormal && !(isAbnormal(member))) return false;
+      if (!statOk(member)) return false;
       if (q && !`${member.model} ${member.providerName || member.providerId} ${group.name} ${member.last?.topName || ""}`.toLowerCase().includes(q)) return false;
       return true;
     };
@@ -261,6 +311,7 @@ export function mount(root) {
       fill(body, empty(ui.abnormal && !q && !ui.providerId ? t("board.noAbnormal") : t("board.noMatch"),
         button(t("filter.clear"), { onClick: () => {
           ui.abnormal = false;
+          ui.stat = "";
           ui.q = "";
           ui.providerId = "";
           search.value = "";
@@ -279,10 +330,31 @@ export function mount(root) {
       groups.get(cell.providerId).push(cell);
     }
     const providerBlocks = [...groups.entries()].filter(([, list]) => list.length).map(([providerId, list]) => groupEl(providerId, list));
+    // 每栏一个标题行：标题 · 分组数，右侧一键收起 / 展开本栏当前显示的全部分组。
+    heads = [];
+    const heading = (label, keys) => {
+      const btn = h("button", { type: "button", class: "btn btn-ghost btn-sm board-fold" });
+      const head = { btn, keys, label };
+      btn.addEventListener("click", () => {
+        const collapse = head.keys.some((key) => !ui.collapsed.has(key));
+        for (const key of head.keys) {
+          if (collapse) ui.collapsed.add(key);
+          else ui.collapsed.delete(key);
+        }
+        saveCollapsed();
+        render();
+      });
+      heads.push(head);
+      paintHead(head);
+      return h("div", { class: "board-heading-row" },
+        h("h2", { class: "board-heading" }, h("span", { text: label }), h("span", { class: "faint mono", text: ` · ${keys.length}` })),
+        btn);
+    };
+    const providerKeys = [...groups.entries()].filter(([, list]) => list.length).map(([providerId]) => providerId);
     fill(body,
-      routeBlocks.length ? h("h2", { class: "board-heading", text: t("group.term") }) : null,
+      routeBlocks.length ? heading(t("group.term"), routeBlocks.map(([group]) => `group:${group.id}`)) : null,
       routeBlocks.map(([group, members]) => routeGroupEl(group, members)),
-      routeBlocks.length && providerBlocks.length ? h("h2", { class: "board-heading", text: t("board.providers") }) : null,
+      providerBlocks.length ? heading(t("board.providers"), providerKeys) : null,
       providerBlocks);
   }
 
@@ -309,7 +381,7 @@ export function mount(root) {
     const open = !ui.collapsed.has(key);
     const all = group.members || [];
     const checked = group.summary?.checked ?? all.filter((member) => member.last?.verdict).length;
-    const bad = all.filter((member) => member.last && ABNORMAL.has(member.last.verdict)).length;
+    const bad = all.filter((member) => isAbnormal(member)).length;
     const cells = () => members.map((member) => cellEl(memberCell(group, member)));
     const grid = h("div", { class: "group-grid", hidden: !open }, open ? cells() : null);
     const toggleBtn = h("button", { type: "button", class: "group-toggle", "aria-expanded": open ? "true" : "false" },
@@ -325,6 +397,8 @@ export function mount(root) {
         ui.collapsed.delete(key);
         if (!grid.childElementCount) fill(grid, cells());
       } else ui.collapsed.add(key);
+      saveCollapsed();
+      syncHeads();
       grid.hidden = !now;
     });
     return h("section", { class: "group", "aria-label": group.name || group.id },
@@ -333,16 +407,29 @@ export function mount(root) {
       grid);
   }
 
-  function stat(label, n, v) {
-    return h("div", { class: "cellx", dataset: v ? { v } : {} }, h("span", { class: "n", text: String(n) }),
-      h("span", { class: "label row gap-4" }, v && v !== "none" ? icon(`v-${v}`, 12) : null, h("span", { text: label })));
+  function stat(label, n, v, key) {
+    const on = ui.stat === key;
+    const el = h("button", { type: "button", class: "cellx", dataset: v ? { v } : {}, "aria-pressed": on ? "true" : "false",
+      title: t(on ? "board.statClear" : "board.statOnly", { what: label }) },
+    h("span", { class: "n", text: String(n) }),
+    h("span", { class: "label row gap-4" }, v && v !== "none" ? icon(`v-${v}`, 12) : null, h("span", { text: label })));
+    el.addEventListener("click", () => {
+      ui.stat = on ? "" : key;
+      if (ui.stat && ui.abnormal) {
+        ui.abnormal = false;
+        abnormalBtn.setAttribute("aria-pressed", "false");
+        abnormalBtn.classList.remove("btn-primary");
+      }
+      render();
+    });
+    return el;
   }
 
   function groupEl(providerId, cells) {
     const provider = providerById(providerId);
     const name = provider?.name || cells[0]?.providerName || providerId;
     const open = !ui.collapsed.has(providerId);
-    const bad = cells.filter((cell) => cell.last && ABNORMAL.has(cell.last.verdict)).length;
+    const bad = cells.filter((cell) => isAbnormal(cell)).length;
     const grid = h("div", { class: "group-grid", hidden: !open }, open ? cells.map(cellEl) : null);
     const toggleBtn = h("button", { type: "button", class: "group-toggle", "aria-expanded": open ? "true" : "false" },
       icon("right", 14), h("span", { class: "ellipsis", text: name }),
@@ -357,6 +444,8 @@ export function mount(root) {
         ui.collapsed.delete(providerId);
         if (!grid.childElementCount) fill(grid, cells.map(cellEl));
       } else ui.collapsed.add(providerId);
+      saveCollapsed();
+      syncHeads();
       grid.hidden = !now;
     });
     return h("section", { class: "group", "aria-label": name },
@@ -376,7 +465,13 @@ export function mount(root) {
     const detectHref = cell.detectHref === undefined ? `#/detect?provider=${encodeURIComponent(cell.providerId)}&model=${encodeURIComponent(cell.model)}` : cell.detectHref;
     const trendHref = cell.trendHref || `#/history?provider=${encodeURIComponent(cell.providerId)}&model=${encodeURIComponent(cell.model)}&trend=1`;
     const title = cell.title || cell.model;
-    const el = h("article", { class: `cell${cell.dim ? " dim" : ""}`, dataset: { v }, "aria-label": title });
+    // 已下线的模型不能再检测：按钮置灰点不动；趋势和上次记录照常可看。
+    const detectAction = () => (cell.delisted
+      ? h("button", { type: "button", class: "btn btn-ghost btn-sm", disabled: true, title: t("board.delistedNoDetect"), text: t("board.detect") })
+      : detectHref ? h("a", { class: "btn btn-ghost btn-sm", href: detectHref, text: t("board.detect") }) : null);
+    if (cell.delisted) cell = { ...cell, dim: true, tag: t("board.delisted") };
+    else if (last?.cause === "model-gone" && !cell.tag) cell = { ...cell, tag: t("board.modelGone") };
+    const el = h("article", { class: `cell${cell.dim ? " dim" : ""}`, dataset: { v }, "aria-label": title, title: cell.delisted ? t("board.delistedHint") : last?.cause === "model-gone" ? t("board.modelGoneHint") : undefined });
     add(el, h("div", { class: "cell-top" }, h("span", { class: `${isMember ? "" : "cell-model "}ellipsis grow`, text: title, title }),
       active ? statusBadge("running", t("run.status.running")) : last ? verdictBadge(v, t(`verdict.${v}`)) : cell.note ? null : h("span", { class: "small faint", text: t("board.never") })));
     if (cell.note) add(el, h("p", { class: "small faint", text: cell.note }));
@@ -387,7 +482,7 @@ export function mount(root) {
     if (!last) {
       el.dataset.empty = "";
       add(el, lineField({ mode: "strip", slots: 12, columns: [] }),
-        h("div", { class: "cell-actions" }, detectHref ? h("a", { class: "btn btn-ghost btn-sm", href: detectHref, text: t("board.detect") }) : null));
+        h("div", { class: "cell-actions" }, detectAction()));
       return el;
     }
     const total = Object.values(cell.counts || {}).reduce((a, b) => a + (Number(b) || 0), 0);
@@ -399,7 +494,7 @@ export function mount(root) {
       h("div", { class: "cell-meta faint" }, h("span", { class: "grow ellipsis", text: relTime(last.createdAt), title: fmtTime(last.createdAt, { seconds: true }) }),
         total ? h("span", { class: "mono small", text: badCount ? t("board.cellCounts.bad", { n: total, k: badCount }) : t("board.cellCounts", { n: total }) }) : null),
       h("div", { class: "cell-actions" },
-        detectHref ? h("a", { class: "btn btn-ghost btn-sm", href: detectHref, text: t("board.detect") }) : null,
+        detectAction(),
         h("a", { class: "btn btn-ghost btn-sm", href: trendHref, text: t("board.trend") }),
         h("a", { class: "btn btn-ghost btn-sm", href: `#/history/${encodeURIComponent(last.id)}`, text: t("board.lastRun") })));
     return el;

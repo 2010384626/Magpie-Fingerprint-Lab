@@ -7,6 +7,8 @@ export const VERDICTS = ["match", "weak", "family", "mismatch", "unlisted", "fai
 export const SEVERITY = { match: 1, weak: 2, family: 3, mismatch: 4, unlisted: 1, failed: 2 };
 export const BAD = new Set(["family", "mismatch"]);
 export const ABNORMAL = new Set(["weak", "family", "mismatch", "failed"]);
+// 看板上算不算“异常”：已下线的格子、组里已不可用的成员、上游说模型不存在（疑似下线）的结论都不算。
+export const isAbnormal = (item) => Boolean(item?.last) && ABNORMAL.has(item.last.verdict) && !item.delisted && item.known !== false && item.last.cause !== "model-gone";
 
 export const toMs = (value) => {
   if (typeof value === "number") return value;
@@ -280,13 +282,19 @@ const MATCH_BY_API = { messages: "claude-code", responses: "codex", chat_complet
  * 某个客户端（和协议）下可选的推理强度：[{ value, label }]，label 是该客户端界面上的叫法，首字母大写。
  * match 按协议换成对应的客户端（协议为自动时按标准）；Gemini 协议没有 max。
  */
-export function effortOptions(client, api) {
+// Gemini 4 Carbon 只有 Low / Medium / High（和 lib/runs.mjs 的 CARBON 一致）。
+export const CARBON = /gemini[-_ ]?4(?:\.\d+)?[-_ ]carbon/i;
+export const allCarbon = (models) => Array.isArray(models) && models.length > 0 && models.every((model) => CARBON.test(String(model || "")));
+
+export function effortOptions(client, api, models) {
   const id = client === "match" ? (MATCH_BY_API[api] || "standard") : client || "standard";
   const profile = (state.clients || []).find((item) => item?.id === id);
   let list = Array.isArray(profile?.efforts) && profile.efforts.length
     ? profile.efforts.filter((item) => EFFORTS.includes(item?.value)).map((item) => ({ value: item.value, label: String(item.label || capital(item.value)) }))
     : (BUILTIN_EFFORTS[id] || BUILTIN_EFFORTS.standard).map(([value, label]) => ({ value, label }));
   if (api === "gemini") list = list.filter((item) => item.value !== "max");
+  // 目标全是 Gemini 4 Carbon 时只给 Low / Medium / High。
+  if (allCarbon(models)) list = list.filter((item) => ["low", "medium", "high"].includes(item.value));
   return list.length ? list : BUILTIN_EFFORTS.standard.map(([value, label]) => ({ value, label }));
 }
 export const effortLabel = (config) => effortOptions(config.client, config.api).find((item) => item.value === config.effort)?.label || config.effort;

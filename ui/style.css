@@ -117,7 +117,8 @@ button, input, select, textarea, optgroup, option { font: inherit; letter-spacin
 .row.top { align-items: flex-start; }
 .stack { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .grow { flex: 1 1 0; min-width: 0; }
-.gap-4 { gap: 4px; } .gap-12 { gap: 12px; } .gap-16 { gap: 16px; }
+.gap-2 { gap: 2px; } .gap-4 { gap: 4px; } .gap-8 { gap: 8px; } .gap-12 { gap: 12px; } .gap-16 { gap: 16px; }
+.row.align-end { align-items: flex-end; }
 .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .right { margin-left: auto; }
@@ -185,6 +186,7 @@ button, input, select, textarea, optgroup, option { font: inherit; letter-spacin
 .note { font-size: 12px; color: var(--text-2); line-height: 1.5; }
 .note.warn { color: var(--verdict-weak); display: flex; gap: 6px; align-items: flex-start; }
 .note.warn .icon { margin-top: 1px; }
+.note.note-ok { color: var(--verdict-match); }
 .kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; font-size: 12px; align-items: baseline; }
 .kv dt { color: var(--text-3); }
 .kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
@@ -198,6 +200,7 @@ button, input, select, textarea, optgroup, option { font: inherit; letter-spacin
 .btn-primary:hover { background: linear-gradient(90deg, var(--accent), var(--accent-2)); opacity: .9; }
 .btn-ghost { border-color: transparent; background: transparent; color: var(--text-2); }
 .btn-ghost:hover { background: var(--surface-2); color: var(--text-1); }
+.btn-ghost[disabled]:hover { background: transparent; color: var(--text-2); }
 .btn-danger { color: var(--danger); }
 .btn-sm { height: 28px; padding: 0 8px; font-size: 12px; }
 .btn-icon { width: var(--ctl); padding: 0; }
@@ -372,6 +375,8 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
 .banner-line { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--border); border-left: 3px solid var(--verdict-weak); border-radius: var(--r-sm); font-size: 12px; }
 .banner-line.error { border-left-color: var(--signal); }
 .banner-line.checkup-strip { border-left-color: var(--verdict-match); }
+.checkup-strips { display: flex; flex-direction: column; gap: 8px; }
+.checkup-strips[hidden] { display: none; }
 /* 导出窗口底部：已保存到的完整路径 + 复制路径。 */
 .saved-path { display: flex; align-items: center; gap: 8px; margin-top: 12px; padding: 8px 8px 8px 12px; border: 1px solid var(--border); border-left: 3px solid var(--verdict-match); border-radius: var(--r-sm); font-size: 12px; min-width: 0; }
 .saved-path[hidden] { display: none; }
@@ -406,7 +411,9 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
 .member-row .name { flex: 0 1 180px; }
 .cell.dim { opacity: .62; }
 .tbl tr.batch-group td { height: 28px; font-size: 11px; font-weight: 500; color: var(--text-3); background: var(--surface-1); }
-.board-heading { font-size: 12px; font-weight: 600; color: var(--text-2); margin-top: 4px; }
+.board-heading-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; }
+.board-heading { font-size: 12px; font-weight: 600; color: var(--text-2); margin: 0; }
+.board-fold { flex: none; color: var(--text-2); }
 /* 末尾的移除按钮对着输入框那一行（标签 18px + 间距 6px）。 */
 .target-row > .btn { margin-top: 25px; flex: none; }
 .opt-main { display: flex; flex-direction: column; min-width: 0; flex: 1; }
@@ -483,6 +490,13 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
 .summary .cellx { padding: 12px 14px; border-right: 1px solid var(--border); display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .summary .cellx:last-child { border-right: 0; }
 .summary .n { font: 400 28px/1 var(--font-serif); color: var(--v, var(--text-1)); }
+/* 看板的汇总方块可以点：只看这一类。 */
+button.cellx { font: inherit; color: inherit; text-align: left; background: none; border-top: 0; border-bottom: 0; border-left: 0; cursor: pointer; position: relative; transition: background var(--fast) var(--ease); }
+.summary button.cellx:first-child { border-radius: var(--r) 0 0 var(--r); }
+.summary button.cellx:last-child { border-radius: 0 var(--r) var(--r) 0; }
+button.cellx:hover { background: var(--surface-2); }
+button.cellx:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+button.cellx[aria-pressed="true"] { background: var(--surface-2); box-shadow: inset 0 -2px 0 var(--v, var(--text-1)); }
 .filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .filters .input, .filters .select { width: auto; min-width: 132px; flex: 0 1 180px; }
 .filters .search { flex: 1 1 200px; max-width: 320px; }
@@ -531,6 +545,8 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
 .drag-handle:hover, .drag-handle:focus-visible { color: var(--text-1); }
 .list-row.dragging { position: relative; z-index: 3; background: var(--surface-pop); box-shadow: 0 0 0 1px var(--border-strong), var(--pop-shadow); border-bottom-color: transparent; user-select: none; }
 .list-row.dragging .drag-handle { cursor: grabbing; color: var(--text-1); }
+.tbl tr.dragging { position: relative; z-index: 3; background: var(--surface-pop); box-shadow: 0 0 0 1px var(--border-strong), var(--pop-shadow); user-select: none; }
+.tbl tr.dragging .drag-handle { cursor: grabbing; color: var(--text-1); }
 .drop-line { position: absolute; left: 0; right: 0; height: 1px; background: var(--detect); pointer-events: none; z-index: 2; }
 .order-line { display: flex; flex-direction: column; gap: 4px; }
 .order-line .row { min-height: 28px; }
@@ -608,3 +624,15 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
 .tip-wrap[data-tip]:not([data-tip=""]):hover::after { opacity: 1; transform: translate(var(--tip-x), 0); transition-delay: .25s; }
 /* 记录表列多：单元格左右各收 2px，英文（列名和判定更长）在 1440 宽的窗口里也不用横向滚动。 */
 .tbl-runs th, .tbl-runs td { padding-left: 8px; padding-right: 8px; }
+
+/* ───────── 设置 · 通知 ───────── */
+.check-list { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--r-sm); }
+.check-list.inline { flex-direction: row; flex-wrap: wrap; gap: 4px 20px; border: 0; }
+.check-row { display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border-bottom: 1px solid var(--border); cursor: pointer; min-width: 0; }
+.check-row:last-child { border-bottom: 0; }
+.check-row .check { margin-top: 2px; }
+.check-list.inline .check-row { padding: 4px 0; border: 0; align-items: center; }
+.check-list.inline .check-row .check { margin-top: 0; }
+.list-row.dim .main { opacity: .55; }
+.list-row .acts .switch { margin-left: 4px; }
+.list-row .main .verdict { max-width: 100%; }

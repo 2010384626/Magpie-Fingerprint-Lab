@@ -13,6 +13,7 @@ import * as board from "./views/board.js";
 import * as history from "./views/history.js";
 import * as schedules from "./views/schedules.js";
 import * as settings from "./views/settings.js";
+import { showPopup } from "./views/notify.js";
 
 const VIEWS = { detect, board, history, schedules, settings };
 const NAV = ["detect", "board", "history", "schedules", "settings"];
@@ -250,6 +251,25 @@ function startEvents() {
       if (!applyProviders(data)) reloadBootstrap().catch(() => {});
     } else if (name === "bank") {
       setBank(data);
+    } else if (name === "popup") {
+      showPopup(data);
+    } else if (name === "notifySettings") {
+      if (data?.settings) state.notify = data.settings;
+      emit("notify");
+    } else if (name === "notifyStatus") {
+      // 各渠道上次发送的结果。
+      const list = Array.isArray(data?.channels) ? data.channels : [];
+      if (state.notify) {
+        state.notify = { ...state.notify, channels: state.notify.channels.map((channel) => {
+          const fresh = list.find((item) => item.id === channel.id);
+          if (!fresh) return channel;
+          const next = { ...channel, lastOkAt: fresh.lastOkAt };
+          if (fresh.lastError) next.lastError = fresh.lastError;
+          else delete next.lastError;
+          return next;
+        }) };
+        emit("notify");
+      }
     } else if (name === "schedule") {
       if (!setList("schedules", data)) {
         if (data?.schedule?.id || data?.id) applyItem("schedules", data, "schedule");

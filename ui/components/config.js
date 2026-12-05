@@ -3,10 +3,12 @@
 import { h } from "../dom.js";
 import { t } from "../i18n.js";
 import { state } from "../store.js";
-import { DEFAULT_CONFIG, effortOptions, normalizeConfig } from "../format.js";
+import { DEFAULT_CONFIG, effortOptions, normalizeConfig, CARBON, allCarbon } from "../format.js";
 import { segmented, toggle, field } from "./ui.js";
 
-export function configForm({ value, onChange }) {
+// models：可选，返回当前要检测的模型 id 列表（检测页用），用来收窄推理强度的档位。
+export function configForm({ value, onChange, models }) {
+  const modelList = () => (typeof models === "function" ? models() : []) || [];
   let config = normalizeConfig(value);
   const change = (patch) => {
     config = { ...config, ...patch };
@@ -54,7 +56,11 @@ export function configForm({ value, onChange }) {
   let effort = null;
   let effortKey = "";
   const paintEffort = () => {
-    const options = effortOptions(config.client, config.api);
+    const list = modelList();
+    const options = effortOptions(config.client, config.api, list);
+    // 有 Gemini 4 Carbon 又选了它没有的档位：提示会按 High 发送。
+    const capped = ["xhigh", "max"].includes(config.effort) && list.some((model) => CARBON.test(String(model || "")));
+    effortField?.setHint(capped ? t(allCarbon(list) ? "cfg.effort.carbonAll" : "cfg.effort.carbonSome") : t("cfg.effort.hint"));
     const key = options.map((item) => `${item.value}:${item.label}`).join("|");
     if (key !== effortKey) {
       effortKey = key;
@@ -62,9 +68,10 @@ export function configForm({ value, onChange }) {
       effort.setAttribute("aria-label", t("cfg.effort"));
       effortSlot.replaceChildren(effort);
     }
-    effort.set(config.effort);
+    // 全是 Carbon 时档位里没有 xhigh / max，界面上点亮实际发送的 High（配置本身不改）。
+    effort.set(capped && allCarbon(list) ? "high" : config.effort);
   };
-  const effortField = field(t("cfg.effort"), effortSlot, t("cfg.effort.hint"));
+  var effortField = field(t("cfg.effort"), effortSlot, t("cfg.effort.hint"));
 
   const tier = segmented({
     value: config.serviceTier, onChange: (v) => change({ serviceTier: v }),
@@ -122,6 +129,8 @@ export function configForm({ value, onChange }) {
     paint();
   };
   el.get = () => ({ ...config });
+  // 检测目标变了（模型换了）时重画推理强度。
+  el.refresh = () => paintEffort();
   paint();
   return el;
 }

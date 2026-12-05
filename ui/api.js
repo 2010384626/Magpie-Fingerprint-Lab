@@ -68,6 +68,10 @@ const enc = encodeURIComponent;
 export const api = {
   bootstrap: () => get("bootstrap"),
   patchSettings: (part) => patch("settings", part),
+  getNotify: () => get("notify"),
+  saveNotify: (body) => request("PUT", "notify", { body }),
+  testNotify: (channel) => post("notify/test", { channel }),
+  qqOpenid: (body, signal) => request("POST", "notify/qq-openid", { body, signal }),
 
   syncProviders: () => post("providers/sync"),
   createProvider: (body) => post("providers", body),
@@ -104,6 +108,7 @@ export const api = {
   createOverride: (body) => post("overrides", body),
   updateOverride: (id, body) => patch(`overrides/${enc(id)}`, body),
   deleteOverride: (id) => del(`overrides/${enc(id)}`),
+  setOverrideOrder: (order) => request("PUT", "overrides/order", { body: { order } }),
 
   listSchedules: () => get("schedules"),
   createSchedule: (body) => post("schedules", body),

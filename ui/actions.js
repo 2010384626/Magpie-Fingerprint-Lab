@@ -153,6 +153,7 @@ export function applyBootstrap(data) {
   state.hiddenProviders = Array.isArray(data.hiddenProviders) ? data.hiddenProviders : [];
   if (data.bank) state.bank = data.bank;
   if (data.magpie) state.magpie = data.magpie;
+  if (data.notify) state.notify = data.notify;
   if (data.sdk) state.sdk = data.sdk;
   state.standalone = Boolean(data.standalone);
   state.exportDefaultDir = typeof data.exportDefaultDir === "string" ? data.exportDefaultDir : "";
@@ -160,5 +161,5 @@ export function applyBootstrap(data) {
   state.engineError = data.sdk && data.sdk.current === null ? String(data.bank?.error || "the detection engine is unavailable") : "";
   for (const run of data.activeRuns || []) if (run?.id) state.runs.set(run.id, run);
   state.ready = true;
-  for (const name of ["providers", "presets", "overrides", "schedules", "clients", "bank"]) emit(name);
+  for (const name of ["providers", "presets", "overrides", "schedules", "clients", "bank", "notify"]) emit(name);
 }

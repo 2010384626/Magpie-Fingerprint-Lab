@@ -22,7 +22,9 @@ const draft = {
   dispatching: false,
   pendingSlots: new Set(),
   batch: null, // { batchId, runIds, revealSelected, revealed: Set<runId> 已经滚到过结果的检测 }
-  checkup: null, // 从看板发起的体检：{ name, n }。此时“开始检测”重测这批体检目标，退出体检后才回到上面的检测目标
+  // 从看板发起的体检：[{ batchId, name, n, runIds }]，按发起先后。体检还在跑时再发起一个，接在同一张目标表的后面；
+  // 每个体检在目标表上方各有一条提示。此时“开始检测”重测这些体检目标，全部退出后才回到上面的检测目标。
+  checkups: [],
   sharePrompts: true, // 多个目标时是否共用同一组提示词
   dismissed: new Set(), // 退出体检时丢下的批次：它们停下来之前还算“在跑”，不要再接回来
   scrollToActions: false, // 从看板 / 定时交过来时：进入检测页后滚到操作栏
@@ -62,33 +64,58 @@ function adoptActive() {
   if (draft.batch) return;
   const active = [...state.runs.values()].filter((run) => isActive(run) && !draft.dismissed.has(run.batchId || run.id));
   if (!active.length) return;
+  const batchOf = (run) => run.batchId || run.id;
   const newest = active.reduce((a, b) => ((b.createdAt || 0) > (a.createdAt || 0) ? b : a));
-  const group = newest.batchId ? active.filter((run) => run.batchId === newest.batchId) : [newest];
-  draft.batch = { batchId: newest.batchId || newest.id, runIds: group.map((run) => run.id), revealed: new Set() };
-  draft.checkup = checkupOf(group);
-  draft.selected = group[0].id;
+  const members = (id) => active.filter((run) => batchOf(run) === id);
+  const first = members(batchOf(newest));
+  const checkup = checkupOf(first, batchOf(newest));
+  if (!checkup) {
+    draft.batch = { batchId: batchOf(newest), runIds: first.map((run) => run.id), revealed: new Set() };
+    draft.checkups = [];
+  } else {
+    // 体检：把还在跑的各个体检都接回来，按发起先后排。
+    const ids = [...new Set(active.map(batchOf))];
+    const checkups = ids.map((id) => checkupOf(members(id), id)).filter(Boolean)
+      .sort((a, b) => a.createdAt - b.createdAt);
+    draft.checkups = checkups;
+    draft.batch = { batchId: checkups[0].batchId, runIds: checkups.flatMap((item) => item.runIds), revealed: new Set() };
+  }
+  draft.selected = draft.batch.runIds[0];
   draft.round = null;
 }
 
-// 一批检测是不是体检：是的话记下名字和数量，给体检提示条用。
-function checkupOf(runs) {
+// 一批检测是不是体检：是的话记下名字、数量和这批的检测，给体检提示条用。
+function checkupOf(runs, batchId) {
   if (!runs.length || !runs.every((run) => run.origin === "checkup")) return null;
   const first = runs[0];
-  return { name: first.group?.name || first.target?.providerName || "", n: runs.length };
+  const name = first.group?.name || groupById(first.group?.id)?.name || first.target?.providerName || providerById(first.target?.providerId)?.name || "";
+  return { batchId: batchId || first.batchId || first.id, name, n: runs.length, runIds: runs.map((run) => run.id),
+    createdAt: Math.min(...runs.map((run) => Number(run.createdAt) || 0)) };
 }
 
 /** 其他视图（看板体检、定时“立即运行”）把一批检测交给检测页显示。 */
-export function adoptBatch(runs, batchId, { openDetect = false } = {}) {
+// append：接在当前体检后面（不填就看情况：新来的是体检、当前也在体检且还有没跑完的，就接上）。
+export function adoptBatch(runs, batchId, { openDetect = false, append } = {}) {
   const list = (runs || []).filter((run) => run && run.id);
   if (!list.length) return;
   // POST 的响应是这条检测最早的快照。很快就结束的检测（比如上游直接回 429），
   // 事件流里的“已结束”可能比这个响应先到：已经有了就不要用旧快照盖回去。
   for (const run of list) if (!state.runs.has(run.id)) setRun(run);
-  draft.batch = { batchId: batchId || list[0].batchId || list[0].id, runIds: list.map((run) => run.id), revealSelected: true, revealed: new Set() };
-  draft.checkup = checkupOf(list);
-  draft.promptEdits = new Map();
-  draft.selected = list[0].id;
-  draft.round = null;
+  const id = batchId || list[0].batchId || list[0].id;
+  const checkup = checkupOf(list, id);
+  const stillRunning = () => draft.checkups.some((item) => item.runIds.some((runId) => isActive(state.runs.get(runId))));
+  const join = Boolean(checkup) && Boolean(draft.batch) && draft.checkups.length > 0 && (append ?? stillRunning());
+  if (join) {
+    // 接在后面：老的在上、新的在下；正在看的那个目标不变。
+    draft.checkups = [...draft.checkups.filter((item) => item.batchId !== id), checkup];
+    draft.batch.runIds = [...draft.batch.runIds.filter((runId) => !checkup.runIds.includes(runId)), ...checkup.runIds];
+  } else {
+    draft.batch = { batchId: id, runIds: list.map((run) => run.id), revealSelected: true, revealed: new Set() };
+    draft.checkups = checkup ? [checkup] : [];
+    draft.promptEdits = new Map();
+    draft.selected = list[0].id;
+    draft.round = null;
+  }
   if (openDetect) {
     // 不管检测配置收起还是展开，进来后都把“开始检测 / 换一组提示词 / 停止”这一栏滚到顶上，直接看到检测在进行。
     draft.scrollToActions = true;
@@ -102,7 +129,7 @@ export function prefillTarget(providerId, model) {
   draft.targets = [defaultTarget(providerId, model || undefined)];
   draft.selected = null;
   draft.batch = null;
-  draft.checkup = null;
+  draft.checkups = [];
 }
 
 /** 预填一个路由组（可只勾其中一个成员）。 */
@@ -112,7 +139,7 @@ export function prefillGroup(groupId, memberRef) {
   draft.targets = [defaultGroupTarget(groupId, memberRef || undefined)];
   draft.selected = null;
   draft.batch = null;
-  draft.checkup = null;
+  draft.checkups = [];
 }
 
 function diff(config, base) {
@@ -205,6 +232,16 @@ export function mount(root, route) {
     h("div", { class: "panel-body" }, targetRows, h("div", { class: "row wrap" }, addBtn), shareToggle, targetNote));
 
   let groupEstimates = []; // 各路由组目标的“请求数估算”重画函数
+  // 检测目标里的模型 id（路由组取勾选成员的模型），给推理强度收窄档位用。
+  const targetModels = () => draft.targets.flatMap((target) => {
+    if (!isGroupTarget(target)) return target.model ? [target.model] : [];
+    return (groupById(target.groupId)?.members || []).filter((member) => target.refs.includes(member.ref)).map((member) => member.model).filter(Boolean);
+  });
+  let formReady = false;
+  const refreshEffort = () => {
+    if (formReady) form.refresh();
+  };
+
   function renderTargets() {
     const stamps = state.providers.map((p) => p.syncedAt).filter(Boolean);
     syncInfo.textContent = stamps.length ? t("detect.lastSync", { when: relTime(Math.max(...stamps.map(Number).filter(Number.isFinite), 0) || stamps[0]) }) : "";
@@ -230,6 +267,7 @@ export function mount(root, route) {
       return providerById(target.providerId) ? target : state.providers.length ? defaultTarget() : defaultGroupTarget();
     });
     fill(targetRows, draft.targets.map((target, index) => targetBlock(target, index)));
+    refreshEffort();
     const hits = draft.targets.reduce((n, target) => n + (isGroupTarget(target) ? 0 : overridesFor(state.overrides, target.providerId, target.model).length), 0);
     fill(targetNote, hits ? h("p", { class: "note" }, t("detect.overrideNote", { n: hits }), " ", h("a", { href: "#/settings/presets", text: t("detect.overrideLink") })) : null);
     paintShare();
@@ -320,6 +358,7 @@ export function mount(root, route) {
         paintEstimate();
         paintShare();
         paintActions();
+        refreshEffort();
       });
       return h("label", { class: `member-row${member.off ? " off" : ""}${usable ? "" : " disabled"}` }, box,
         h("span", { class: "name ellipsis", text: member.providerName || member.providerId || "?" }),
@@ -339,6 +378,7 @@ export function mount(root, route) {
   const presetSlot = h("div", { class: "grow" });
   const form = configForm({
     value: draft.config,
+    models: targetModels,
     onChange: (next) => {
       draft.config = next;
       dirtyChip.hidden = !isDirty();
@@ -347,6 +387,7 @@ export function mount(root, route) {
       for (const repaint of groupEstimates) repaint();
     },
   });
+  formReady = true;
   function renderPresetPicker() {
     const options = state.presets.map((p) => ({ value: p.id, label: presetName(p.name) }));
     if (!presetById(draft.presetId)) options.unshift({ value: "", label: t("detect.customConfig") });
@@ -425,14 +466,25 @@ export function mount(root, route) {
   const actionbar = h("div", { class: "actionbar" }, startBtn, shuffleBtn, stopBtn, progress);
 
   /* ── 体检提示条 ── */
-  const checkupText = h("span", { class: "grow" });
-  // 退出体检：还在跑的体检先停掉（已完成的留在记录里），清掉样本上方的体检目标表，再换一组新提示词。
-  const exitBtn = button(t("checkup.exit"), { sm: true, variant: "ghost", cls: "text-btn", onClick: async () => {
-    const active = batchRuns().filter(isActive);
+  // 每个体检一条，按发起先后从上往下排。
+  // 退出体检：这个体检还在跑的先停掉（已完成的留在记录里），把它的目标从表里拿掉；全部退出后清掉目标表，再换一组新提示词。
+  async function exitCheckup(batchId) {
+    const checkup = draft.checkups.find((item) => item.batchId === batchId);
+    if (!checkup) return;
+    const active = checkup.runIds.map((id) => state.runs.get(id)).filter((item) => item && isActive(item));
     const results = await Promise.allSettled(active.map((item) => api.cancelRun(item.id)));
     for (const result of results) if (result.status === "rejected") toastError(result.reason);
-    if (draft.batch) draft.dismissed.add(draft.batch.batchId);
-    draft.checkup = null;
+    draft.dismissed.add(batchId);
+    draft.checkups = draft.checkups.filter((item) => item.batchId !== batchId);
+    if (draft.checkups.length && draft.batch) {
+      draft.batch.runIds = draft.batch.runIds.filter((id) => !checkup.runIds.includes(id));
+      if (!draft.batch.runIds.includes(draft.selected)) {
+        draft.selected = draft.batch.runIds[0] || null;
+        draft.round = null;
+      }
+      paintAll();
+      return;
+    }
     draft.batch = null;
     draft.selected = null;
     draft.round = null;
@@ -440,13 +492,32 @@ export function mount(root, route) {
     paintCheckup();
     paintAll();
     if (!state.engineError) replacePrompts();
-  } });
-  const checkupStrip = h("div", { class: "banner-line checkup-strip", role: "status", hidden: true }, icon("board", 14), checkupText, exitBtn);
+  }
+  const checkupStrips = h("div", { class: "checkup-strips", hidden: true });
+  const stripEls = new Map(); // batchId → { el, text }
   function paintCheckup() {
-    checkupStrip.hidden = !draft.checkup;
-    if (!draft.checkup) return;
-    checkupText.replaceChildren(h("span", { text: t("checkup.active", { n: draft.checkup.n }) }),
-      draft.checkup.name ? h("span", { class: "faint", text: ` · ${draft.checkup.name}` }) : null);
+    const list = draft.checkups;
+    checkupStrips.hidden = !list.length;
+    for (const id of [...stripEls.keys()]) if (!list.some((item) => item.batchId === id)) stripEls.delete(id);
+    const els = list.map((item) => {
+      let strip = stripEls.get(item.batchId);
+      if (!strip) {
+        const text = h("span", { class: "grow" });
+        const el = h("div", { class: "banner-line checkup-strip", role: "status" }, icon("board", 14), text,
+          button(t("checkup.exit"), { sm: true, variant: "ghost", cls: "text-btn", onClick: () => exitCheckup(item.batchId) }));
+        strip = { el, text, key: "" };
+        stripEls.set(item.batchId, strip);
+      }
+      const key = `${item.n}~${item.name}`;
+      if (strip.key !== key) {
+        strip.key = key;
+        strip.text.replaceChildren(h("span", { text: t("checkup.active", { n: item.n }) }),
+          item.name ? h("span", { class: "faint", text: ` · ${item.name}` }) : null);
+      }
+      return strip.el;
+    });
+    const current = [...checkupStrips.children];
+    if (current.length !== els.length || current.some((el, index) => el !== els[index])) checkupStrips.replaceChildren(...els);
   }
   const engineBanner = state.engineError
     ? h("div", { class: "banner-line error", role: "alert" }, icon("warn", 14), h("span", { class: "grow" }, t("detect.engineDown"), " ", h("span", { class: "mono small", text: state.engineError })))
@@ -477,20 +548,30 @@ export function mount(root, route) {
     }
   }
 
-  // 体检中（还没退出）点“开始检测”：对同一批体检目标从头重测，用这批体检的预设。
+  // 体检中（还没退出）点“开始检测”：对这些体检的目标各自从头重测，用各自的预设；仍按原来的先后排。
   async function restartCheckup() {
-    const list = batchRuns();
-    const targets = list.map((item) => ({ providerId: item.target.providerId, model: item.target.model, ...(item.target.keyId ? { keyId: item.target.keyId } : {}) }));
-    const presetId = list.find((item) => item.presetId)?.presetId;
+    const plans = draft.checkups.map((checkup) => {
+      const list = checkup.runIds.map((id) => state.runs.get(id)).filter(Boolean);
+      return {
+        name: checkup.name,
+        targets: list.map((item) => ({ providerId: item.target.providerId, model: item.target.model, ...(item.target.keyId ? { keyId: item.target.keyId } : {}) })),
+        presetId: list.find((item) => item.presetId)?.presetId,
+      };
+    }).filter((plan) => plan.targets.length);
     draft.dispatching = true;
     paintActions();
     try {
-      const result = await api.startRuns({ targets, origin: "checkup", ...(presetId ? { presetId } : {}) });
-      const runs = result?.runs || [];
-      if (!runs.length) throw new Error(t("detect.startFailed"));
-      const name = draft.checkup?.name;
-      adoptBatch(runs, result.batchId);
-      if (draft.checkup && name) draft.checkup.name = name;
+      let started = 0;
+      for (const plan of plans) {
+        const result = await api.startRuns({ targets: plan.targets, origin: "checkup", ...(plan.presetId ? { presetId: plan.presetId } : {}) });
+        const runs = result?.runs || [];
+        if (!runs.length) continue;
+        adoptBatch(runs, result.batchId, { append: started > 0 });
+        const added = draft.checkups[draft.checkups.length - 1];
+        if (added && plan.name) added.name = plan.name;
+        started++;
+      }
+      if (!started) throw new Error(t("detect.startFailed"));
     } finally {
       draft.dispatching = false;
       emit("prompts");
@@ -500,7 +581,7 @@ export function mount(root, route) {
 
   async function start(sampleIndex = null) {
     if (!canEdit(sampleIndex)) return;
-    if (draft.checkup && sampleIndex === null && batchRuns().length) return restartCheckup();
+    if (draft.checkups.length && sampleIndex === null && batchRuns().length) return restartCheckup();
     const targets = [];
     for (const target of draft.targets) {
       if (isGroupTarget(target)) {
@@ -577,9 +658,12 @@ export function mount(root, route) {
   const batchRows = new Map(); // run id → { el, update(item) }
   let batchLayout = "";
   function paintBatch() {
-    // 供应商目标在前；路由组的成员按组排在一起，上面加一行组名。
+    // 供应商目标在前；路由组的成员按组排在一起，上面加一行组名。几个体检合在一张表里时，按体检的先后一段一段排。
+    const arrange = (runs) => [...runs.filter((item) => !item.group?.id), ...runs.filter((item) => item.group?.id)];
     const all = batchRuns();
-    const list = [...all.filter((item) => !item.group?.id), ...all.filter((item) => item.group?.id)];
+    const list = draft.checkups.length > 1
+      ? draft.checkups.flatMap((checkup) => arrange(checkup.runIds.map((id) => state.runs.get(id)).filter(Boolean)))
+      : arrange(all);
     batchPanel.hidden = list.length < 2;
     if (list.length < 2) {
       batchRows.clear();
@@ -801,7 +885,7 @@ export function mount(root, route) {
   if (engineBanner) add(root, engineBanner);
   add(root, 
     h("div", { class: "detect-top" }, targetPanel, configPanel),
-    actionbar, checkupStrip, challengeError, skipNotice, batchPanel, roundSlot, cardsEl, result);
+    actionbar, checkupStrips, challengeError, skipNotice, batchPanel, roundSlot, cardsEl, result);
 
   renderTargets();
   renderPresetPicker();

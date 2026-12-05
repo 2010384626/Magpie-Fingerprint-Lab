@@ -735,13 +735,20 @@ export const keyLabel = (key) => `${key?.name || t("detect.keyUnnamed")} · ${ke
 
 // 直连供应商的密钥选择：两把以上 → 下拉（第一项“自动”= 不发 keyId，停用的不可选）；
 // 只有一把 → 只读显示；网关 / 没有密钥 → 不出控件（mode = 'none'）。
-export function keyControl({ provider, value, onChange, cls }) {
+// spread：多一项“轮流使用启用的密钥”（值为 KEY_SPREAD），体检时把模型轮流分给各把密钥。
+// 密钥在 magpie 里设了并发上限的，选项后面带上它。
+export const KEY_SPREAD = "*spread";
+export function keyControl({ provider, value, onChange, cls, spread = false }) {
   const keys = provider && provider.kind !== "gateway" ? provider.keys || [] : [];
   if (keys.length >= 2) {
+    const usable = keys.filter((key) => !key.off).length;
+    const withCap = (key) => (key.concurrency ? `${keyLabel(key)} · ${t("detect.keyCap", { n: key.concurrency })}` : keyLabel(key));
+    const canSpread = spread && usable >= 2;
     return { mode: "select", el: select({
-      aria: t("detect.key"), cls, value: keys.some((key) => key.id === value && !key.off) ? value : "",
+      aria: t("detect.key"), cls, value: (canSpread && value === KEY_SPREAD) || keys.some((key) => key.id === value && !key.off) ? value : "",
       options: [{ value: "", label: t("detect.keyAuto") },
-        ...keys.map((key) => ({ value: key.id, label: key.off ? t("detect.keyOff", { label: keyLabel(key) }) : keyLabel(key), disabled: Boolean(key.off) }))],
+        ...(canSpread ? [{ value: KEY_SPREAD, label: t("detect.keySpread", { n: usable }) }] : []),
+        ...keys.map((key) => ({ value: key.id, label: key.off ? t("detect.keyOff", { label: keyLabel(key) }) : withCap(key), disabled: Boolean(key.off) }))],
       onChange,
     }) };
   }

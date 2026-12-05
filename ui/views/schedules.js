@@ -20,6 +20,13 @@ function targetCount(targets) {
 }
 
 // 目标摘要。存下来的供应商 / 路由组已经不在列表里时，照样显示它的 id，旁边打一个灰标签，不让整行坏掉。
+// 点名的模型已不在供应商的模型表里（模型表为空的供应商判断不了，不算）。
+function isDelisted(target) {
+  if (!target || target.groupId || target.model === "*") return false;
+  const models = providerById(target.providerId)?.models || [];
+  return models.length > 0 && !models.some((model) => model.id === target.model);
+}
+
 function targetsSummary(targets) {
   const list = targets || [];
   if (!list.length) return [t("sched.noTargets")];
@@ -35,6 +42,7 @@ function targetsSummary(targets) {
     const ref = providerRef(target.providerId);
     out.push(`${ref.name} · ${target.model === "*" ? t("sched.allModels") : target.model}`);
     if (ref.status !== "ok") out.push(" ", goneTag(ref.status));
+    else if (isDelisted(target)) out.push(" ", h("span", { class: "chip off", title: t("sched.delistedHint"), text: t("board.delisted") }));
   });
   if (list.length > 3) out.push("，", t("sched.moreTargets", { n: list.length - 3 }));
   return out;
@@ -125,7 +133,7 @@ function openEditor(existing) {
           aria: t("col.model"), value: target.model, cls: "input-sm",
           options: [{ value: "*", label: t("sched.allModelsN", { n: provider?.models?.length || 0 }) },
             ...(provider?.models || []).map((m) => ({ value: m.id, label: m.id })),
-            ...(target.model !== "*" && !(provider?.models || []).some((m) => m.id === target.model) ? [{ value: target.model, label: target.model }] : [])],
+            ...(target.model !== "*" && !(provider?.models || []).some((m) => m.id === target.model) ? [{ value: target.model, label: isDelisted(target) ? `${target.model}（${t("board.delisted")}）` : target.model }] : [])],
           onChange: (id) => {
             target.model = id;
             paintCost();
@@ -134,6 +142,9 @@ function openEditor(existing) {
         withKey ? keyBox.el : null,
         removeBtn);
     }));
+    // 点名的模型已下线：下拉框太窄放不下标注，在目标下面单独提示一行。
+    const delisted = draft.targets.filter(isDelisted);
+    if (delisted.length) add(targetRows, h("p", { class: "note", style: "color:var(--verdict-weak)", text: t("sched.delistedNote", { list: delisted.map((target) => `${providerById(target.providerId)?.name || target.providerId} · ${target.model}`).join("，") }) }));
     paintCost();
   };
 
@@ -268,6 +279,7 @@ export function mount(root) {
     if (value === "ok") return verdictBadge("match", t("sched.status.ok"));
     if (value === "bad") return verdictBadge("mismatch", t("sched.status.bad"));
     if (value === "failed") return verdictBadge("failed", t("sched.status.failed"));
+    if (value === "gone") return verdictBadge("unlisted", t("sched.status.gone"));
     if (value === "running") return statusBadge("running", t("sched.status.running"));
     if (value === "cancelled") return h("span", { class: "small muted", text: t("sched.status.cancelled") });
     return h("span", { class: "small", style: "color:var(--danger)", text: value });
@@ -275,6 +287,11 @@ export function mount(root) {
 
   // 上次运行跳过了谁：优先用结构化的 lastSkipped，没有就把 lastStatus 分号后面那段原样放出来。
   function skippedEl(schedule) {
+    const gone = Number(schedule.lastGone) > 0 && String(schedule.lastStatus || "").split(";")[0].trim() !== "gone"
+      ? h("span", { class: "small muted", text: `· ${t("sched.gone", { n: schedule.lastGone })}` }) : null;
+    return [skippedList(schedule), gone].filter(Boolean);
+  }
+  function skippedList(schedule) {
     const list = Array.isArray(schedule.lastSkipped) ? schedule.lastSkipped : [];
     if (list.length) {
       const names = list.map((item) => {

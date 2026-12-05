@@ -13,7 +13,7 @@
   用三条数字样本比对模型指纹，在同一张看板上比较不同路由的结果。
 </p>
 
-<p align="center" style="text-align: center;"><a href="https://www.npmjs.com/package/magpie-fingerprint-lab"><img src="https://img.shields.io/badge/npm-v0.1.2-8c9eff?labelColor=1f2328" alt="npm"></a> <a href="https://usemagpie.ai"><img src="https://img.shields.io/badge/magpie-%E2%89%A50.1.1340-8c9eff?labelColor=1f2328" alt="magpie"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-8c9eff?labelColor=1f2328" alt="license"></a></p>
+<p align="center" style="text-align: center;"><a href="https://www.npmjs.com/package/magpie-fingerprint-lab"><img src="https://img.shields.io/badge/npm-v0.1.3-8c9eff?labelColor=1f2328" alt="npm"></a> <a href="https://usemagpie.ai"><img src="https://img.shields.io/badge/magpie-%E2%89%A50.1.1340-8c9eff?labelColor=1f2328" alt="magpie"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-8c9eff?labelColor=1f2328" alt="license"></a></p>
 
 <p align="center" style="text-align: center;"><a href="#快速上手"><b>安装</b></a> · <a href="#功能">界面预览</a> · <a href="#按供应商或路由组检测">开始检测</a> · <a href="#读懂结果">读懂结果</a> · <a href="#隐私与用量">隐私与用量</a> · <a href="README.md">English</a> · <b>简体中文</b></p>
 
@@ -30,6 +30,7 @@
 - **记录与趋势**：每次检测完整保存，看得出模型从什么时候开始变了。
 - **定时巡检**：按间隔自动检测，带随机抖动、活动时段和每日上限。
 - **覆盖规则**：为某个供应商或某类模型固定几项配置，优先于预设。
+- **通知**：检测结束后推送到桌面、浏览器、Webhook、QQ、企业微信、钉钉、飞书或 Telegram。
 
 检测只交换数字，不涉及你的任何对话内容。如果你只用官方 API、从不经过中转，大多数时候用不到它。
 
@@ -68,9 +69,13 @@ magpie plugin add <插件目录>                                 # 从本机文�
 
 ### 看板
 
-“供应商 × 模型”的网格，每一格是该模型最近 12 次的判定：线宽表示严重程度，颜色表示最新一次的结论。哪个模型对不上、是偶发还是持续，一眼就能看出来。路由组按成员单独成格；可以只看异常，也可以一键为某个供应商或路由组的全部模型“体检”。
+“供应商 × 模型”的网格，每一格是该模型最近 12 次的判定：线宽表示严重程度，颜色表示最新一次的结论。哪个模型对不上、是偶发还是持续，一眼就能看出来。路由组按成员单独成格。顶部的汇总数字可以点击，只看某一种判定；每个供应商或路由组可以单独收起，也可以全部收起或展开。
 
-<img src="docs/images/board.png" width="900" alt="看板：星河中转的 claude-opus-5.5 与 gpt-6.2-sol 近期持续不符">
+“体检”一键检测某个供应商或路由组的全部模型；供应商有多把密钥时，可以勾选用哪几把，模型按顺序轮流分给勾选的密钥。几次体检同时进行时，在检测页合并成一张表，每次各有自己的进度条，也可以单独停止。
+
+供应商的模型列表里已经没有的模型标为“已下线”：置灰，不能再检测，不计入汇总、体检和定时任务，但趋势和历史记录照常可看。上游返回“模型不存在”的检测标为“疑似下线”。
+
+<img src="docs/images/board.png" width="900" alt="看板：17 个模型中只有星河中转的 gpt-6.2-sol 不符">
 
 ### 记录与趋势
 
@@ -78,7 +83,7 @@ magpie plugin add <插件目录>                                 # 从本机文�
 
 选定一个模型（或路由组的一个成员），趋势视图按时间排出每次检测的置信度和判定，并统计各小时段的异常次数：是一直稳定、偶尔被替换，还是从某天起换成了别的模型，都能看出来。
 
-<img src="docs/images/history.png" width="900" alt="趋势：OpenRouter 的 gpt-6.2-sol 近 48 次中 45 次一致，3 次不符">
+<img src="docs/images/history.png" width="900" alt="趋势：星河中转的 gpt-6.2-sol 近 28 次中 3 次不符，最近一次为不符">
 
 ### 定时检测
 
@@ -98,18 +103,34 @@ magpie plugin add <插件目录>                                 # 从本机文�
 
 接口协议选“自动”时，如果客户端方式选了具体的客户端，优先用它对应的协议：Claude Code 用 Messages，Codex 用 Responses，Antigravity 用 Gemini API；供应商不支持该协议时，改用 magpie 中为它设定的协议。若上游以“协议不受支持”拒绝请求，插件会自动换一种协议重测，并在结果中注明。客户端方式选“按协议匹配”则反过来，按最终使用的协议选对应的客户端，Chat Completions 配标准 API。
 
-覆盖规则为某个供应商或某些模型固定几项配置，优先级高于预设。比如某个中转只开放 Chat 接口，就为它固定接口协议；希望 Opus 系列多测几轮，就用 `claude-opus-*` 为这类模型固定轮数。模型名支持 `*` 通配。生效配置按以下顺序叠加，后者覆盖前者：
+覆盖规则为某个供应商或某些模型固定几项配置，优先级高于预设。比如某个中转只开放 Chat 接口，就为它固定接口协议；希望 Opus 系列多测几轮，就用 `claude-opus-*` 为这类模型固定轮数。模型名支持 `*` 通配。覆盖规则按列表从上到下依次叠加，下面的规则会盖过上面的同名字段，拖动左侧手柄即可调整顺序。生效配置按以下顺序叠加，后者覆盖前者：
 
 ```
-预设 → 供应商级覆盖 → 模型级覆盖 → 本次检测中手动修改的项
+预设 → 覆盖规则（按列表从上到下） → 本次检测中手动修改的项
 ```
 
 <img src="docs/images/overrides.png" width="900" alt="覆盖规则：按供应商或模型通配固定部分配置">
+
+### 通知
+
+一批检测全部结束后，把结果汇总成一条消息发到你设置的渠道。通知默认关闭，在“设置 › 通知”中开启。
+
+| | |
+| :-- | :-- |
+| **渠道** | 桌面通知（系统通知）、浏览器通知、通用 Webhook、QQ 机器人（OneBot 或官方机器人）、企业微信、钉钉、飞书、Telegram，可同时添加多个 |
+| **通知哪些检测** | 定时任务、手动检测、体检，可分别开关，默认只通知定时任务 |
+| **接收哪些通知** | 每个渠道单独勾选：检测结果、异常、无法判定、疑似下线、恢复一致 |
+| **不重复提醒** | 同一个模型（同一把密钥）出现同一种异常，在设定的小时数内只提醒一次 |
+
+消息标题写明异常数量（如“3 个异常”），正文列出汇总和每个异常模型最接近的候选。桌面通知由插件所在电脑的系统弹出，magpie 运行时即使页面关着也会弹；浏览器通知只在浏览器中直接打开本机地址时弹出。QQ 官方机器人可在设置中点击“获取 openid”，给机器人发一条消息即可自动填入。每个渠道都可以先发送测试。
+
+<img src="docs/images/notify.png" width="900" alt="通知：启用后按渠道勾选要接收的通知类型">
 
 ### 还有
 
 - **四种接口协议**：Chat Completions、Responses、Messages、Gemini API。
 - **客户端预设**：让请求带上 Claude Code、Codex 或 Antigravity 的请求特征。
+- **密钥并发**：直连请求遵守每把密钥在 magpie 中设置的并发上限。
 - **参考库更新**：参考库与检测器 SDK 自动检查更新（可关闭），新库验证通过后才替换旧库。
 - **界面**：中文与英文，浅色、深色或跟随系统。
 
@@ -143,8 +164,8 @@ magpie plugin add <插件目录>                                 # 从本机文�
 
 | 路径 | 内容 |
 | :-- | :-- |
-| `state.json` | 设置、供应商列表（不含密钥）、预设、覆盖规则、定时任务、客户端预设 |
-| `secrets.json` | 仅包含在本插件中手动添加的供应商的密钥和敏感请求头 |
+| `state.json` | 设置、供应商列表（不含密钥）、预设、覆盖规则、定时任务、客户端预设、通知设置 |
+| `secrets.json` | 在本插件中手动添加的供应商的密钥和敏感请求头，以及通知渠道的密钥（Webhook 地址、Bot Token 等） |
 | `runs/<id>.json` | 每次检测的完整记录 |
 | `runs-index.json` | 记录摘要，供看板、列表和趋势读取 |
 | `bank/` | 参考库 |
@@ -157,7 +178,7 @@ magpie plugin add <插件目录>                                 # 从本机文�
 
 服务只监听 `127.0.0.1`，校验 `Host` 与 `Origin`，接口需要携带每次启动随机生成的口令。界面只能看到密钥的掩码（如 `sk-…a1b2`），接口响应、日志、检测记录和导出文件中都不含密钥明文，上游报错中回显的密钥会先被抹去。magpie 中的供应商不复制密钥，每次请求时从 magpie 读取；订阅类、插件类供应商经 magpie 本机网关发出请求。
 
-插件只访问被检测供应商的 API 地址（或 magpie 本机网关）、参考库地址（`lm.ikale.io` / `cdn.jsdmirror.com`）和 npm 源（`registry.npmjs.org` / `registry.npmmirror.com`，用于 SDK 更新，下载后按 sha512 校验），没有遥测；后两项可在设置中关闭。
+插件只访问被检测供应商的 API 地址（或 magpie 本机网关）、参考库地址（`lm.ikale.io` / `cdn.jsdmirror.com`）和 npm 源（`registry.npmjs.org` / `registry.npmmirror.com`，用于 SDK 更新，下载后按 sha512 校验），没有遥测；后两项可在设置中关闭。开启通知后，还会访问你添加的通知渠道地址；通知渠道的密钥和其他密钥一样，界面只显示“已保存”，不回传原文。
 
 | | |
 | :-- | :-- |

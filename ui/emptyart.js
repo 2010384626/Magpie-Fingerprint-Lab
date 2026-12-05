@@ -5,7 +5,7 @@
 //
 //   mountEmptyArt(canvas, kind, { getTheme, getVariant }) -> { destroy() }
 //     canvas      调用方给的 <canvas>（尺寸由 CSS 决定）
-//     kind        'history' | 'schedules' | 'overrides' | 'board' | 'generic'
+//     kind        'history' | 'schedules' | 'notify' | 'overrides' | 'board' | 'generic'
 //     getTheme    () => 'light' | 'dark'（变了就重读墨色）
 //     getVariant  留给以后的多套设计，现在没用到
 //
@@ -77,7 +77,34 @@ function interval(w, h) {
   };
 }
 
-const SCENES = { history: tape, schedules: interval };
+// notify  「无人接收」（还没有通知渠道）：中间那根粗线是插件，每隔一会儿向两侧发出一圈信号
+//          （一对线往外走、逐渐变淡），走到两边都没有接收端，信号就散了。
+function notifyPulse(w, h) {
+  const cx = w / 2, period = 2.6, speed = 46, reach = w / 2 - 10;
+  return (t) => {
+    const lines = [];
+    // 背景的静止短线：远处的“空位”
+    for (let x = 10; x < w - 8; x += 11) {
+      if (Math.abs(x - cx) < 12) continue;
+      const [a, b] = centred(h, 0.16);
+      lines.push(V(0, x, a, b, false, 0.55));
+    }
+    for (let k = 0; k < 3; k++) {
+      const age = ((t + k * period / 3) % period) * speed;
+      if (age > reach) continue;
+      const fade = 1 - age / reach;
+      const [y0, y1] = centred(h, 0.66 * (0.55 + 0.45 * fade));
+      for (const dir of [-1, 1]) lines.push(V(age < 30 ? 2 : 1, cx + dir * (8 + age), y0, y1, age < 24, fade));
+    }
+    const beat = bump((((t % period) + period) % period) / 0.35);
+    const [c0, c1] = centred(h, 0.7 + beat * 0.12);
+    lines.push(V(3, cx, c0, c1, true));
+    return lines;
+  };
+}
+
+
+const SCENES = { history: tape, schedules: interval, notify: notifyPulse };
 
 // 自己画的两种场景共用这一个小播放器：按设备像素比开画布、主题变了重读墨色、
 // 看不见或页面隐藏时不跑、「减少动态效果」时只画静止的一帧。
@@ -166,7 +193,7 @@ function play(canvas, make, getTheme) {
 
 export function mountEmptyArt(canvas, kind = "generic", { getTheme = () => document.documentElement.dataset.theme } = {}) {
   if (SCENES[kind]) {
-    // 这两段动画是按 220×56 设计的，比通用的空状态图大一圈；窄屏时不超出容器。
+    // 这几段动画是按 220×56 设计的，比通用的空状态图大一圈；窄屏时不超出容器。
     canvas.style.width = "220px";
     canvas.style.maxWidth = "100%";
     canvas.style.height = "56px";

@@ -10,8 +10,10 @@ import {
   button, select, segmented, toggle, tabs, toast, dialog, confirmDialog, field, empty, passwordInput, kvEditor, menuButton, goneTag,
 } from "../components/ui.js";
 import { configForm } from "../components/config.js";
+import { notifyTab } from "./notify.js";
 
-const TABS = ["providers", "presets", "clients", "bank", "runtime"];
+// 顺序：常用、要先配的在前（供应商 → 预设与覆盖 → 客户端 → 通知），系统级的放后（运行与存储），参考库自动维护、侧栏已有入口，放最后。
+const TABS = ["providers", "presets", "clients", "notify", "runtime", "bank"];
 // 客户端卡片哪些是展开的：页面开着的时候记在内存里，默认全部收起。
 const openClients = new Set();
 const APIS = ["chat_completions", "responses", "messages", "gemini"];
@@ -542,6 +544,8 @@ function openOverrideEditor(existing) {
       const body = { providerId: provider.value, model: scope === "model" ? glob.value.trim() : "", patch, note: note.value.trim() };
       const saved = existing ? await api.updateOverride(existing.id, body) : await api.createOverride(body);
       applyItem("overrides", saved, "override");
+      // 新规则由服务端决定插在哪（供应商级接在供应商级后面）：重新取一次列表，顺序以服务端为准。
+      if (!existing) setList("overrides", await api.listOverrides().catch(() => null));
       toast(t("common.saved"), "ok");
       dlg.close();
     } })],
@@ -551,6 +555,7 @@ function openOverrideEditor(existing) {
 function presetsTab(root) {
   const presetList = h("div", {});
   const overrideList = h("div", {});
+  const overrideLive = h("div", { class: "sr", role: "status", "aria-live": "polite" });
   add(root, 
     h("div", { class: "toolbar" }, h("h2", { class: "sub-title grow", text: t("preset.title") }),
       button(t("preset.restore"), { sm: true, variant: "ghost", icon: "refresh", onClick: async () => {
@@ -560,7 +565,7 @@ function presetsTab(root) {
       } }),
       button(t("preset.create"), { sm: true, icon: "plus", onClick: () => openPresetEditor(null) })),
     presetList,
-    h("div", { class: "toolbar", style: "margin-top:8px" }, h("div", { class: "stack gap-4 grow" }, h("h2", { class: "sub-title", text: t("override.title") }), h("p", { class: "note", text: t("override.intro") })),
+    h("div", { class: "toolbar", style: "margin-top:8px" }, h("div", { class: "stack gap-4 grow" }, h("h2", { class: "sub-title", text: t("override.title") }), h("p", { class: "note", text: t("override.intro") }), h("p", { class: "note", text: t("override.order.hint") })),
       button(t("override.add"), { sm: true, icon: "plus", disabled: !state.providers.length, onClick: () => openOverrideEditor(null) })),
     overrideList);
 
@@ -595,14 +600,139 @@ function presetsTab(root) {
           } })));
     })));
   };
+  // ── 覆盖规则排序 ──
+  // 规则从上到下依次叠加，下面的盖过上面的同名字段。拖手柄调整，也可以用 ↑ ↓ Home End。
+  let ruleDrag = null;
+  let ruleChain = Promise.resolve();
+  function commitRules(order, announce) {
+    const before = state.overrides;
+    const byId = new Map(before.map((rule) => [rule.id, rule]));
+    state.overrides = order.map((id) => byId.get(id)).filter(Boolean);
+    emit("overrides");
+    if (announce) overrideLive.textContent = announce;
+    ruleChain = ruleChain.then(async () => {
+      try {
+        const result = await api.setOverrideOrder(order);
+        if (Array.isArray(result?.overrides)) setList("overrides", result);
+      } catch (error) {
+        state.overrides = before;
+        emit("overrides");
+        toast(`${t("prov.order.failed")}：${error?.message || error}`, "error");
+      }
+    });
+  }
+  function moveRule(id, to) {
+    const ids = state.overrides.map((rule) => rule.id);
+    const from = ids.indexOf(id);
+    const target = Math.max(0, Math.min(ids.length - 1, to));
+    if (from < 0 || from === target) return;
+    ids.splice(target, 0, ids.splice(from, 1)[0]);
+    commitRules(ids, t("prov.order.moved", { n: target + 1 }));
+  }
+  function placeRule() {
+    const d = ruleDrag;
+    if (!d) return;
+    const last = d.rows.length - 1;
+    const min = -d.tops[d.index];
+    const max = d.tops[last] + d.heights[last] - (d.tops[d.index] + d.heights[d.index]);
+    const offset = Math.max(min, Math.min(max, d.clientY - d.startY));
+    d.row.style.transform = `translateY(${offset}px)`;
+    const top = d.tops[d.index] + offset;
+    const bottom = top + d.heights[d.index];
+    let target = d.index;
+    for (let i = 0; i < d.rows.length; i++) {
+      if (i === d.index) continue;
+      const mid = d.tops[i] + d.heights[i] / 2;
+      if (i < d.index && top < mid) target = Math.min(target, i);
+      if (i > d.index && bottom > mid) target = Math.max(target, i);
+    }
+    d.target = target;
+    d.marker.hidden = target === d.index;
+    if (target !== d.index) d.marker.style.top = `${(target < d.index ? d.tops[target] : d.tops[target] + d.heights[target]) - 0.5}px`;
+  }
+  function endRuleDrag(apply) {
+    const d = ruleDrag;
+    if (!d) return;
+    ruleDrag = null;
+    document.removeEventListener("keydown", d.onKey, true);
+    d.row.classList.remove("dragging");
+    d.row.style.transform = "";
+    d.marker.remove();
+    try {
+      d.handle.releasePointerCapture(d.pointerId);
+    } catch {
+      // 已经释放了。
+    }
+    if (apply && d.target !== d.index) {
+      const order = [...d.ids];
+      order.splice(d.target, 0, order.splice(d.index, 1)[0]);
+      commitRules(order, t("prov.order.moved", { n: d.target + 1 }));
+    } else if (!apply) overrideLive.textContent = t("prov.order.cancelled");
+  }
+  function ruleHandle(rule, row, index, count) {
+    const handle = h("button", { type: "button", class: "btn btn-ghost btn-icon btn-sm drag-handle",
+      title: t("prov.order.handle.tip"), "aria-label": t("override.order.handle", { n: index + 1, total: count }) }, icon("grip", 14));
+    handle.addEventListener("pointerdown", (event) => {
+      if (ruleDrag || (event.pointerType === "mouse" && event.button !== 0)) return;
+      event.preventDefault();
+      const body = row.parentElement;
+      const wrapEl = body.closest(".table-wrap");
+      const rows = [...body.children];
+      const base = wrapEl.getBoundingClientRect().top - wrapEl.scrollTop;
+      const tops = rows.map((el) => el.getBoundingClientRect().top - base);
+      const marker = h("div", { class: "drop-line", hidden: true });
+      wrapEl.append(marker);
+      const onKey = (keyEvent) => {
+        if (keyEvent.key !== "Escape") return;
+        keyEvent.preventDefault();
+        keyEvent.stopPropagation();
+        endRuleDrag(false);
+      };
+      ruleDrag = { row, handle, index: rows.indexOf(row), target: rows.indexOf(row), rows, tops, heights: rows.map((el) => el.getBoundingClientRect().height),
+        ids: rows.map((el) => el.dataset.id), marker, startY: event.clientY, clientY: event.clientY, pointerId: event.pointerId, onKey };
+      row.classList.add("dragging");
+      try {
+        handle.setPointerCapture(event.pointerId);
+      } catch {
+        // 捕获不了也能拖。
+      }
+      document.addEventListener("keydown", onKey, true);
+      handle.focus();
+    });
+    handle.addEventListener("pointermove", (event) => {
+      if (!ruleDrag || event.pointerId !== ruleDrag.pointerId) return;
+      ruleDrag.clientY = event.clientY;
+      placeRule();
+    });
+    handle.addEventListener("pointerup", (event) => {
+      if (ruleDrag && event.pointerId === ruleDrag.pointerId) endRuleDrag(true);
+    });
+    handle.addEventListener("pointercancel", () => endRuleDrag(false));
+    handle.addEventListener("keydown", (event) => {
+      if (ruleDrag) return;
+      const at = state.overrides.findIndex((item) => item.id === rule.id);
+      const to = event.key === "ArrowUp" ? at - 1 : event.key === "ArrowDown" ? at + 1 : event.key === "Home" ? 0 : event.key === "End" ? state.overrides.length - 1 : null;
+      if (to === null) return;
+      event.preventDefault();
+      moveRule(rule.id, to);
+      requestAnimationFrame(() => overrideList.querySelector(`tr[data-id="${CSS.escape(rule.id)}"] .drag-handle`)?.focus());
+    });
+    return handle;
+  }
+
   const renderOverrides = () => {
+    if (ruleDrag) return;
     if (!state.overrides.length) {
       fill(overrideList, empty(t("override.empty"), state.providers.length ? button(t("override.add"), { icon: "plus", onClick: () => openOverrideEditor(null) }) : null, "overrides"));
       return;
     }
-    fill(overrideList, h("div", { class: "table-wrap" }, h("table", { class: "tbl" },
-      h("thead", {}, h("tr", {}, h("th", { text: t("col.provider") }), h("th", { text: t("override.scope") }), h("th", { text: t("override.patch") }), h("th", { text: t("override.note") }), h("th", { class: "tight" }, h("span", { class: "sr", text: t("common.actions") })))),
-      h("tbody", {}, state.overrides.map((rule) => h("tr", {},
+    const count = state.overrides.length;
+    fill(overrideList, h("div", { class: "table-wrap", style: "position:relative" }, h("table", { class: "tbl" },
+      h("thead", {}, h("tr", {}, h("th", { class: "tight" }, h("span", { class: "sr", text: t("override.order") })), h("th", { text: t("col.provider") }), h("th", { text: t("override.scope") }), h("th", { text: t("override.patch") }), h("th", { text: t("override.note") }), h("th", { class: "tight" }, h("span", { class: "sr", text: t("common.actions") })))),
+      h("tbody", {}, state.overrides.map((rule, index) => {
+        const row = h("tr", { dataset: { id: rule.id } });
+        add(row,
+        h("td", { class: "tight" }, ruleHandle(rule, row, index, count)),
         h("td", {}, h("span", { text: providerRef(rule.providerId).name }), providerRef(rule.providerId).status === "ok" ? null : [" ", goneTag(providerRef(rule.providerId).status)]),
         h("td", { class: rule.model ? "mono" : "", text: rule.model || t("override.scope.all") }),
         h("td", { class: "wrap", text: patchSummary(rule.patch) }),
@@ -614,7 +744,9 @@ function presetsTab(root) {
             if (!ok) return;
             await api.deleteOverride(rule.id);
             removeItem("overrides", rule.id);
-          } })))))))));
+          } }))));
+        return row;
+      })))), overrideLive);
   };
   renderPresets();
   renderOverrides();
@@ -874,12 +1006,13 @@ function runtimeTab(root) {
   }).catch(() => {
     stored.textContent = "";
   });
-  add(root, h("div", { class: "stack gap-16", style: "max-width:560px" },
-    h("section", { class: "stack gap-12", "aria-label": t("runtime.run") },
+  // 和通知页一样：分隔线铺满右侧，各段内容限宽。
+  add(root, h("div", { class: "stack gap-16" },
+    h("section", { class: "stack gap-12", style: "max-width:560px", "aria-label": t("runtime.run") },
       h("h2", { class: "sub-title", text: t("runtime.run") }),
       field(t("runtime.concurrency"), number("concurrency", 1, 16, 1), t("runtime.concurrency.hint"))),
     h("hr", { class: "divider" }),
-    h("section", { class: "stack gap-12", "aria-label": t("runtime.store") },
+    h("section", { class: "stack gap-12", style: "max-width:560px", "aria-label": t("runtime.store") },
       h("h2", { class: "sub-title", text: t("runtime.store") }),
       field(t("runtime.keepRuns"), number("keepRuns", 10, 100000, 10), t("runtime.keepRuns.hint")),
       stored,
@@ -903,7 +1036,7 @@ export function mount(root, route, ctx) {
       location.hash = `#/settings/${next}`;
     },
   }), body);
-  const builders = { providers: providersTab, presets: presetsTab, clients: clientsTab, bank: bankTab, runtime: runtimeTab };
+  const builders = { providers: providersTab, presets: presetsTab, clients: clientsTab, bank: bankTab, notify: notifyTab, runtime: runtimeTab };
   const offs = builders[tab](body, ctx) || [];
   return () => {
     for (const off of offs) off();
