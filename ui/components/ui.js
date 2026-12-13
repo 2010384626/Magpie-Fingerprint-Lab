@@ -731,15 +731,28 @@ export const goneTag = (status) => h("span", { class: "chip off", text: t(status
 
 /* ───────── 密钥 ───────── */
 // 只显示名字和尾号，永远不显示完整密钥。
-export const keyLabel = (key) => `${key?.name || t("detect.keyUnnamed")} · ${key?.hint || "…"}`;
+export const keyLabel = (key) => (key?.account ? `${key.name}${key.plan ? ` · ${key.plan}` : ""}` : `${key?.name || t("detect.keyUnnamed")} · ${key?.hint || "…"}`);
 
 // 直连供应商的密钥选择：两把以上 → 下拉（第一项“自动”= 不发 keyId，停用的不可选）；
 // 只有一把 → 只读显示；网关 / 没有密钥 → 不出控件（mode = 'none'）。
 // spread：多一项“轮流使用启用的密钥”（值为 KEY_SPREAD），体检时把模型轮流分给各把密钥。
 // 密钥在 magpie 里设了并发上限的，选项后面带上它。
 export const KEY_SPREAD = "*spread";
-export function keyControl({ provider, value, onChange, cls, spread = false }) {
-  const keys = provider && provider.kind !== "gateway" ? provider.keys || [] : [];
+// 订阅供应商（网关）的“密钥”是 magpie 里登录的各个账号；each：多一项“每个账号各测一次”（值为 KEY_EACH）。
+export const KEY_EACH = "*each";
+export function keyControl({ provider, value, onChange, cls, spread = false, each = false }) {
+  const accounts = provider?.kind === "gateway";
+  const keys = provider ? (accounts ? (provider.keys || []).filter((key) => key.account) : provider.keys || []) : [];
+  if (accounts && keys.length >= 2) {
+    const canEach = each;
+    return { mode: "select", el: select({
+      aria: t("detect.account"), cls, value: (canEach && value === KEY_EACH) || keys.some((key) => key.id === value) ? value : "",
+      options: [{ value: "", label: t("detect.acctAuto") },
+        ...(canEach ? [{ value: KEY_EACH, label: t("detect.acctEach", { n: keys.length }) }] : []),
+        ...keys.map((key) => ({ value: key.id, label: keyLabel(key) }))],
+      onChange,
+    }) };
+  }
   if (keys.length >= 2) {
     const usable = keys.filter((key) => !key.off).length;
     const withCap = (key) => (key.concurrency ? `${keyLabel(key)} · ${t("detect.keyCap", { n: key.concurrency })}` : keyLabel(key));

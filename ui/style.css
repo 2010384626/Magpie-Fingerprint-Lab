@@ -636,3 +636,4 @@ button.cellx[aria-pressed="true"] { background: var(--surface-2); box-shadow: in
 .list-row.dim .main { opacity: .55; }
 .list-row .acts .switch { margin-left: 4px; }
 .list-row .main .verdict { max-width: 100%; }
+.member-row .name.grow { flex: 1 1 auto; }

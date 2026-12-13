@@ -5,7 +5,7 @@ import { api } from "../api.js";
 import { state, on, emit, setRun, isActive, providerById, presetById, upsert } from "../store.js";
 import { DEFAULT_CONFIG, normalizeConfig, configSummary, relTime, validSamples, overridesFor, fmtPct, sampleStatus, isLiveStatus, runKeyLabel,
   groupById, groupLabel, routingLabel, memberUsable, memberWhyNot, memberLabel, skipReason, protocolIssueOf } from "../format.js";
-import { button, combobox, select, segmented, field, tabs, toggle, toast, toastError, promptDialog, empty, statusBadge, verdictBadge, keyControl } from "../components/ui.js";
+import { button, combobox, select, segmented, field, tabs, toggle, toast, toastError, promptDialog, empty, statusBadge, verdictBadge, keyControl, KEY_EACH } from "../components/ui.js";
 import { configForm } from "../components/config.js";
 import { applyProviders, requestPrompts } from "../actions.js";
 import { sampleCard } from "../components/sample.js";
@@ -124,9 +124,10 @@ export function adoptBatch(runs, batchId, { openDetect = false, append } = {}) {
 }
 
 /** 从看板 / 记录跳过来时预填目标。 */
-export function prefillTarget(providerId, model) {
+export function prefillTarget(providerId, model, keyId) {
   initDraft();
   draft.targets = [defaultTarget(providerId, model || undefined)];
+  if (keyId) draft.targets[0].keyId = keyId;
   draft.selected = null;
   draft.batch = null;
   draft.checkups = [];
@@ -179,7 +180,7 @@ export function mount(root, route) {
     prefillGroup(wantGroup, route.query.get("member") || undefined);
     history.replaceState(null, "", "#/detect");
   } else if (wantProvider) {
-    prefillTarget(wantProvider, route.query.get("model") || undefined);
+    prefillTarget(wantProvider, route.query.get("model") || undefined, route.query.get("key") || undefined);
     history.replaceState(null, "", "#/detect");
   }
   adoptActive();
@@ -223,7 +224,7 @@ export function mount(root, route) {
     draft.sharePrompts = value;
   } });
   shareToggle.classList.add("share-toggle");
-  const targetCount = () => draft.targets.reduce((n, target) => n + (isGroupTarget(target) ? target.refs.length : 1), 0);
+  const targetCount = () => draft.targets.reduce((n, target) => n + (isGroupTarget(target) ? target.refs.length : target.keyId === KEY_EACH ? (providerById(target.providerId)?.keys || []).filter((key) => key.account).length : 1), 0);
   const paintShare = () => {
     shareToggle.hidden = targetCount() < 2;
   };
@@ -298,8 +299,9 @@ export function mount(root, route) {
   function providerBlock(target, typeField, removeBtn) {
     const provider = providerById(target.providerId);
     const gateway = provider?.kind === "gateway";
-    const keyBox = keyControl({ provider, value: target.keyId, onChange: (id) => {
+    const keyBox = keyControl({ provider, value: target.keyId, each: true, onChange: (id) => {
       target.keyId = id;
+      paintShare();
     } });
     const providerBox = combobox({
       value: target.providerId, placeholder: t("detect.pickProvider"), emptyText: t("detect.noMatch"),
@@ -328,7 +330,7 @@ export function mount(root, route) {
     const modelField = field(t("detect.model"), modelBox, gateway ? t("detect.gatewayHint") : "");
     modelField.classList.add("wide");
     return h("div", { class: "target" }, h("div", { class: "target-row" },
-      typeField, field(t("detect.provider"), providerBox), keyBox.el ? field(t("detect.key"), keyBox.el) : null, modelField, removeBtn));
+      typeField, field(t("detect.provider"), providerBox), keyBox.el ? field(t(gateway ? "detect.account" : "detect.key"), keyBox.el) : null, modelField, removeBtn));
   }
 
   // 路由组：选组，然后是成员清单（勾哪些测哪些）。每个成员用它在组里指定的密钥直连，各出一个结论。
@@ -590,7 +592,10 @@ export function mount(root, route) {
         const includeOff = (groupById(target.groupId)?.members || []).some((member) => member.off && target.refs.includes(member.ref));
         targets.push({ groupId: target.groupId, members: [...target.refs], ...(includeOff ? { includeOff: true } : {}) });
       } else if (target.providerId && target.model) {
-        targets.push({ providerId: target.providerId, model: target.model, ...(target.keyId ? { keyId: target.keyId } : {}) });
+        // “每个账号各测一次”：展开成每个账号一个目标。
+        if (target.keyId === KEY_EACH) {
+          for (const key of (providerById(target.providerId)?.keys || []).filter((item) => item.account)) targets.push({ providerId: target.providerId, model: target.model, keyId: key.id });
+        } else targets.push({ providerId: target.providerId, model: target.model, ...(target.keyId ? { keyId: target.keyId } : {}) });
       }
     }
     if (!targets.length) {

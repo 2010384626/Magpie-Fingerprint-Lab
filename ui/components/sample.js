@@ -17,6 +17,8 @@ export function sampleCard({ index, readOnly = false, actions = {} }) {
   let open = false;
 
   const badgeSlot = h("span", {});
+  // 自动重试过的样本在标题旁标出次数；悬停看每次重试前的错误。
+  const retryChip = h("span", { class: "chip small", hidden: true });
   const errorMessage = () => sample?.error || (sampleStatus(sample) === "short" ? t("sample.shortNote", { n: sample.count ?? 0 }) : "");
   const copyableReply = () => sample?.rawText || sample?.text || (isFailedSample(sample) ? errorMessage() : "");
   const menu = menuButton({
@@ -68,7 +70,7 @@ export function sampleCard({ index, readOnly = false, actions = {} }) {
   const meta = h("span", { class: "mono small faint ellipsis" });
 
   const el = h("article", { class: "scard", "aria-label": t("sample.title", { n: index + 1 }) },
-    h("header", { class: "scard-head" }, h("h3", { text: t("sample.title", { n: index + 1 }) }), badgeSlot, h("span", { class: "grow" }), menu),
+    h("header", { class: "scard-head" }, h("h3", { text: t("sample.title", { n: index + 1 }) }), badgeSlot, retryChip, h("span", { class: "grow" }), menu),
     h("div", { class: "scard-body" },
       h("section", { class: "scard-sec" },
         h("div", { class: "scard-sec-head" }, h("span", { class: "label", text: t("sample.prompt") }), langChip, expected, h("span", { class: "grow" }), copyBtn, expandBtn),
@@ -86,6 +88,11 @@ export function sampleCard({ index, readOnly = false, actions = {} }) {
     const status = sampleStatus(sample);
     const live = isLiveStatus(status);
     badgeSlot.replaceChildren(statusBadge(status, t(`sample.status.${status}`)));
+    const retried = Number(sample?.retries) || 0;
+    retryChip.hidden = !retried;
+    retryChip.textContent = retried ? t("sample.retried", { n: retried }) : "";
+    const reasons = Array.isArray(sample?.retryErrors) ? sample.retryErrors : sample?.retryError ? [sample.retryError] : [];
+    retryChip.title = reasons.map((reason, i) => `${i + 1}. ${reason}`).join("\n");
 
     langChip.textContent = challenge ? langName(challenge.lang) : "";
     langChip.hidden = !challenge;
@@ -99,7 +106,7 @@ export function sampleCard({ index, readOnly = false, actions = {} }) {
     if (!numbers.length && (status === "idle" || live)) {
       field.set({ mode: "idle", numbers: [], live: false });
       idleTag.hidden = false;
-      idleTag.firstChild.textContent = status === "idle" ? t("sample.waiting") : status === "requesting" ? t("sample.requesting") : t("sample.firstToken");
+      idleTag.firstChild.textContent = live && retried ? t("sample.retrying", { n: retried }) : status === "idle" ? t("sample.waiting") : status === "requesting" ? t("sample.requesting") : t("sample.firstToken");
       axis.hidden = true;
     } else {
       // 结束了但一个数字都没有（出错 / 被拒）时，留一张空网格。

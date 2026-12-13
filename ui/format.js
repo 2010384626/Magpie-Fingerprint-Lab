@@ -226,6 +226,7 @@ export function runKeyLabel(run) {
   if (!hint) return "";
   const provider = state.providers.find((item) => item.id === run.target.providerId);
   const key = (provider?.keys || []).find((item) => item.id === run.target.keyId);
+  if (String(run.target.keyId || "").startsWith("acct:")) return String(hint);
   return key?.name ? `${key.name} · ${hint}` : String(hint);
 }
 

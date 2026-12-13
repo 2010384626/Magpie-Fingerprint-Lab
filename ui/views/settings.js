@@ -371,7 +371,7 @@ function providersTab(root) {
           // 只留一行：N 个模型 · K 把密钥（网关：无需密钥）· 同步时间（手动添加的写“手动添加”）。接口地址只在编辑对话框里看。
           h("span", { text: [
             t("prov.modelsN", { n: provider.models?.length || 0 }),
-            provider.kind === "gateway" ? t("prov.noKeyNeeded") : t("prov.keysN", { n: (provider.keys || []).length }),
+            provider.kind === "gateway" ? ((provider.keys || []).length ? t("prov.acctsN", { n: provider.keys.length }) : t("prov.noKeyNeeded")) : t("prov.keysN", { n: (provider.keys || []).length }),
             manual ? t("prov.manualAdded") : provider.syncedAt ? t("prov.syncedAt", { when: relTime(provider.syncedAt) }) : "",
           ].filter(Boolean).join(" · ") })),
         h("div", { class: "acts" },
@@ -998,6 +998,12 @@ function runtimeTab(root) {
       toast(t("runtime.exportDir.invalid"), "error");
     });
   });
+  // 自动重试：上游临时出错时整条样本重新取，对所有检测（手动、体检、定时）生效。
+  const retries = segmented({
+    value: state.settings.retries ?? 0, label: t("runtime.retries"),
+    options: [0, 1, 2, 3].map((n) => ({ value: n, label: n ? String(n) : t("runtime.retries.off") })),
+    onChange: (v) => saveSettings({ retries: v }).then(() => toast(t("common.saved"), "ok")).catch(fail),
+  });
   // 现在存了多少条：列表接口顺带给的 total。
   const stored = h("p", { class: "note mono", role: "status" });
   let timer = 0;
@@ -1008,9 +1014,10 @@ function runtimeTab(root) {
   });
   // 和通知页一样：分隔线铺满右侧，各段内容限宽。
   add(root, h("div", { class: "stack gap-16" },
-    h("section", { class: "stack gap-12", style: "max-width:560px", "aria-label": t("runtime.run") },
+    h("section", { class: "stack gap-12", style: "max-width:640px", "aria-label": t("runtime.run") },
       h("h2", { class: "sub-title", text: t("runtime.run") }),
-      field(t("runtime.concurrency"), number("concurrency", 1, 16, 1), t("runtime.concurrency.hint"))),
+      field(t("runtime.concurrency"), number("concurrency", 1, 16, 1), t("runtime.concurrency.hint")),
+      field(t("runtime.retries"), retries, t("runtime.retries.hint"))),
     h("hr", { class: "divider" }),
     h("section", { class: "stack gap-12", style: "max-width:560px", "aria-label": t("runtime.store") },
       h("h2", { class: "sub-title", text: t("runtime.store") }),

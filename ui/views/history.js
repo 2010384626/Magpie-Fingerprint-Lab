@@ -17,23 +17,23 @@ import { sampleCard } from "../components/sample.js";
 import { resultPanel, rankingList, exportRuns, protocolNotice } from "../components/result.js";
 
 const PAGE = 100;
-const ui = { providerId: "", model: "", groupId: "", memberRef: "", verdict: "", origin: "", range: { kind: "all" }, trend: false, selected: new Set() };
+const ui = { providerId: "", keyId: "", model: "", groupId: "", memberRef: "", verdict: "", origin: "", range: { kind: "all" }, trend: false, selected: new Set() };
 
 const navigate = (hash) => {
   location.hash = hash;
 };
 
 /* ───────── 趋势 ───────── */
-function trendPanel({ providerId = "", model = "", groupId = "", memberRef = "" }) {
+function trendPanel({ providerId = "", keyId = "", model = "", groupId = "", memberRef = "" }) {
   const group = groupId ? groupById(groupId) : null;
   const member = group?.members.find((item) => item.ref === memberRef) || null;
   const caption = groupId
     ? `${t("group.heading", { name: group?.name || groupId })} · ${member ? memberLabel(member) : memberRef}`
-    : `${providerById(providerId)?.name || providerId} · ${model}`;
-  const trendQuery = groupId ? { groupId, memberRef } : { providerId, model };
+    : `${providerById(providerId)?.name || providerId}${keyId.startsWith("acct:") ? ` · ${keyId.slice(5)}` : ""} · ${model}`;
+  const trendQuery = groupId ? { groupId, memberRef } : { providerId, model, ...(keyId ? { keyId } : {}) };
   const detectHref = groupId
     ? `#/detect?group=${encodeURIComponent(groupId)}&member=${encodeURIComponent(memberRef)}`
-    : `#/detect?provider=${encodeURIComponent(providerId)}&model=${encodeURIComponent(model)}`;
+    : `#/detect?provider=${encodeURIComponent(providerId)}&model=${encodeURIComponent(model)}${keyId ? `&key=${encodeURIComponent(keyId)}` : ""}`;
   const body = h("div", { class: "panel-body" }, skeleton(3, [40, 20, 14]));
   const days = { value: 30 };
   const head = h("div", { class: "panel-head" },
@@ -110,10 +110,10 @@ function trendPanel({ providerId = "", model = "", groupId = "", memberRef = "" 
 function listView(root, route) {
   if (route.query.get("group")) {
     // 从看板的路由组成员格子跳过来：筛到这个组、这个成员。
-    Object.assign(ui, { groupId: route.query.get("group"), memberRef: route.query.get("member") || "", providerId: "", model: "", trend: route.query.get("trend") === "1" });
+    Object.assign(ui, { groupId: route.query.get("group"), memberRef: route.query.get("member") || "", providerId: "", keyId: "", model: "", trend: route.query.get("trend") === "1" });
     history.replaceState(null, "", "#/history");
   } else if (route.query.get("provider")) {
-    Object.assign(ui, { providerId: route.query.get("provider"), model: route.query.get("model") || "", groupId: "", memberRef: "", trend: route.query.get("trend") === "1" });
+    Object.assign(ui, { providerId: route.query.get("provider"), keyId: route.query.get("key") || "", model: route.query.get("model") || "", groupId: "", memberRef: "", trend: route.query.get("trend") === "1" });
     history.replaceState(null, "", "#/history");
   }
   let rows = [];
@@ -181,8 +181,15 @@ function listView(root, route) {
         ...(state.hiddenProviders || []).map((p) => ({ value: p.id, label: providerRefText(p.id) })),
         ...(ui.providerId && providerRef(ui.providerId).status === "gone" ? [{ value: ui.providerId, label: providerRefText(ui.providerId) }] : [])], onChange: (v) => {
         ui.providerId = v;
+        ui.keyId = "";
+        paintFilters();
         changed();
       } }),
+      // 订阅供应商：可以再筛到某个账号（趋势也按这个账号看）。
+      accountsOf(ui.providerId).length ? select({ aria: t("detect.account"), value: ui.keyId, options: [{ value: "", label: t("filter.allAccounts") }, ...accountsOf(ui.providerId).map((key) => ({ value: key.id, label: key.name }))], onChange: (v) => {
+        ui.keyId = v;
+        changed();
+      } }) : null,
       modelBox,
       // 路由组筛选：有路由组时才出现；选了组以后可以再筛到某个成员（趋势按成员看）。
       state.groups.length ? select({ aria: t("group.term"), value: ui.groupId, options: [{ value: "", label: t("group.all") }, ...state.groups.map((group) => ({ value: group.id, label: group.name || group.id }))], onChange: (v) => {
@@ -208,6 +215,14 @@ function listView(root, route) {
       h("span", { class: "grow" }), h("span", { class: "toolbar-actions" }, trendTip, compareTip, exportBtn, deleteBtn));
   }
 
+  function accountsOf(providerId) {
+    const provider = providerById(providerId);
+    const keys = provider?.kind === "gateway" ? (provider.keys || []).filter((key) => key.account) : [];
+    // 筛选里的账号已经不在 magpie 里了：保留这一项。
+    if (ui.keyId && providerId === ui.providerId && !keys.some((key) => key.id === ui.keyId) && ui.keyId.startsWith("acct:")) keys.push({ id: ui.keyId, name: ui.keyId.slice(5), account: true });
+    return keys;
+  }
+
   function changed() {
     ui.selected.clear();
     paintTrend();
@@ -221,7 +236,7 @@ function listView(root, route) {
     trendBtn.disabled = !can;
     trendTip.dataset.tip = can ? "" : t("history.trend.hint");
     trendBtn.setAttribute("aria-pressed", ui.trend && can ? "true" : "false");
-    fill(trendSlot, ui.trend && can ? trendPanel(byMember ? { groupId: ui.groupId, memberRef: ui.memberRef } : { providerId: ui.providerId, model: ui.model }) : null);
+    fill(trendSlot, ui.trend && can ? trendPanel(byMember ? { groupId: ui.groupId, memberRef: ui.memberRef } : { providerId: ui.providerId, model: ui.model, ...(ui.keyId ? { keyId: ui.keyId } : {}) }) : null);
   }
 
   function paintSelection() {
@@ -239,7 +254,7 @@ function listView(root, route) {
   }
 
   const query = (before) => {
-    const out = { providerId: ui.providerId, model: ui.model, groupId: ui.groupId, verdict: ui.verdict, origin: ui.origin, limit: PAGE };
+    const out = { providerId: ui.providerId, ...(ui.keyId ? { keyId: ui.keyId } : {}), model: ui.model, groupId: ui.groupId, verdict: ui.verdict, origin: ui.origin, limit: PAGE };
     if (before !== undefined && before !== null) out.before = before;
     const { from, to } = rangeBounds(ui.range);
     if (from) out.from = from;
@@ -296,7 +311,7 @@ function listView(root, route) {
       return;
     }
     if (!rows.length) {
-      const filtered = ui.providerId || ui.model || ui.groupId || ui.verdict || ui.origin || !rangeIsAll(ui.range);
+      const filtered = ui.providerId || ui.keyId || ui.model || ui.groupId || ui.verdict || ui.origin || !rangeIsAll(ui.range);
       fill(tableSlot, empty(filtered ? t("history.noMatch") : t("history.empty"),
         filtered ? button(t("filter.clear"), { onClick: () => {
           Object.assign(ui, { providerId: "", model: "", groupId: "", memberRef: "", verdict: "", origin: "", range: { kind: "all" } });
@@ -340,7 +355,9 @@ function listView(root, route) {
     const tr = h("tr", { class: "clickable", "aria-selected": ui.selected.has(row.id) ? "true" : "false" },
       h("td", { class: "tight" }, h("label", { class: "check-hit" }, box)),
       h("td", { class: "mono" }, h("a", { href: `#/history/${encodeURIComponent(row.id)}`, text: fmtTime(row.createdAt), title: fmtTime(row.createdAt, { seconds: true }), style: "color:inherit" })),
-      h("td", {}, row.groupId ? [h("span", { class: "chip", text: row.groupName || row.groupId, title: t("group.heading", { name: row.groupName || row.groupId }) }), " "] : null, row.providerName || row.providerId || "—"),
+      h("td", {}, row.groupId ? [h("span", { class: "chip", text: row.groupName || row.groupId, title: t("group.heading", { name: row.groupName || row.groupId }) }), " "] : null, row.providerName || row.providerId || "—",
+        // 订阅账号：供应商下面再写一行账号。
+        typeof row.keyId === "string" && row.keyId.startsWith("acct:") ? h("div", { class: "small faint mono ellipsis", style: "max-width:300px", text: row.keyId.slice(5), title: row.keyId.slice(5) }) : null),
       h("td", { class: "mono", text: row.model, title: row.model }),
       h("td", { class: "muted", text: `${apiShort(row.api)} · ${clientLabel(row.client)}` }),
       h("td", {}, active ? statusBadge(row.status, t(`run.status.${row.status}`)) : row.verdict ? verdictBadge(row.verdict, protocolIssueOf(row) ? t("result.protocolBadge") : null) : statusBadge(row.status, t(`run.status.${row.status}`))),
@@ -482,7 +499,7 @@ function detailView(root, id) {
           h("span", { text: t(`origin.${run.origin || "manual"}`) }),
           run.presetName ? h("span", { text: t("history.detail.preset", { name: presetName(run.presetName) }) }) : null,
           run.group ? h("span", { text: t("group.detail", { name: run.group.name || run.group.id, provider: run.target?.providerName || "—", key: runKeyLabel(run) || t("group.keyAuto") }) })
-            : runKeyLabel(run) ? h("span", {}, t("history.detail.key"), h("span", { class: "mono", text: runKeyLabel(run) })) : null,
+            : runKeyLabel(run) ? h("span", {}, t(String(run.target?.keyId || "").startsWith("acct:") ? "history.detail.account" : "history.detail.key"), h("span", { class: "mono", text: runKeyLabel(run) })) : null,
           run.finishedAt && run.createdAt ? h("span", { class: "mono", text: fmtDuration(toMs(run.finishedAt) - toMs(run.startedAt ?? run.createdAt)) }) : null)),
       h("div", { class: "row wrap" },
         h("a", { class: "btn btn-sm", href: `#/detect?provider=${encodeURIComponent(run.target?.providerId || "")}&model=${encodeURIComponent(run.target?.model || "")}` }, icon("play", 14), h("span", { text: t("history.detail.again") })),

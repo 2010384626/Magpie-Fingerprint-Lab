@@ -56,8 +56,9 @@ function openCheckup(provider) {
   const estimate = h("p", { class: "note mono" });
   const paint = () => {
     const rounds = presetById(presetId)?.config?.rounds || DEFAULT_CONFIG.rounds;
-    const n = chosen.size * rounds;
-    estimate.textContent = t("checkup.estimate", { n, models: chosen.size, rounds, total: n * 3 });
+    const times = accounts && pickedKeys.size > 1 ? pickedKeys.size : 1;
+    const n = chosen.size * times * rounds;
+    estimate.textContent = times > 1 ? t("checkup.estimateAccts", { n, models: chosen.size, accts: times, rounds, total: n * 3 }) : t("checkup.estimate", { n, models: chosen.size, rounds, total: n * 3 });
     startBtn.disabled = chosen.size === 0;
   };
   const list = h("div", { class: "model-list", style: "max-height:240px" }, models.map((model) => {
@@ -76,12 +77,18 @@ function openCheckup(provider) {
     paint();
   };
   // 密钥：多把时列出来让用户勾选。一把不勾 = 自动（第一把可用的）；勾一把 = 只用它；勾多把 = 模型按顺序轮流分给勾选的密钥。
-  const allKeys = provider.kind !== "gateway" ? provider.keys || [] : [];
+  // 订阅供应商（网关）：列的是 magpie 里登录的各个账号；勾了几个，每个账号都把所选模型测一遍（方便对比哪个账号有问题）。
+  const accounts = provider.kind === "gateway";
+  const allKeys = accounts ? (provider.keys || []).filter((key) => key.account) : provider.keys || [];
   const pickedKeys = new Set();
   const keyHint = h("p", { class: "note" });
   const paintKeys = () => {
-    keyHint.textContent = pickedKeys.size === 0 ? t("checkup.keys.auto") : pickedKeys.size === 1 ? t("checkup.keys.one") : t("checkup.keys.spread", { n: pickedKeys.size });
+    keyHint.textContent = accounts
+      ? (pickedKeys.size === 0 ? t("checkup.accts.auto") : pickedKeys.size === 1 ? t("checkup.accts.one") : t("checkup.accts.each", { n: pickedKeys.size }))
+      : pickedKeys.size === 0 ? t("checkup.keys.auto") : pickedKeys.size === 1 ? t("checkup.keys.one") : t("checkup.keys.spread", { n: pickedKeys.size });
+    if (ready) paint();
   };
+  let ready = false;
   const keyList = allKeys.length >= 2 ? h("div", { class: "member-list", role: "group", "aria-label": t("detect.key") }, allKeys.map((key) => {
     const box = h("input", { type: "checkbox", class: "check", disabled: Boolean(key.off) });
     box.addEventListener("change", () => {
@@ -90,8 +97,8 @@ function openCheckup(provider) {
       paintKeys();
     });
     return h("label", { class: `member-row${key.off ? " disabled off" : ""}` }, box,
-      h("span", { class: "name ellipsis", text: key.name || t("detect.keyUnnamed") }),
-      h("span", { class: "mono faint grow ellipsis", text: key.hint || "…" }),
+      h("span", { class: `name ellipsis${accounts ? " mono grow" : ""}`, text: key.name || t("detect.keyUnnamed"), title: accounts ? key.name : undefined }),
+      h("span", { class: `mono faint ellipsis${accounts ? "" : " grow"}`, text: accounts ? key.plan || "" : key.hint || "…" }),
       key.off ? h("span", { class: "chip off", text: t("checkup.keys.off") }) : key.concurrency ? h("span", { class: "small faint", text: t("detect.keyCap", { n: key.concurrency }) }) : null);
   })) : null;
   paintKeys();
@@ -102,6 +109,7 @@ function openCheckup(provider) {
     const keyIds = allKeys.filter((key) => pickedKeys.has(key.id) && !key.off).map((key) => key.id);
     if (keyIds.length === 1) body.keyId = keyIds[0];
     else if (keyIds.length > 1) body.keyIds = keyIds;
+    if (accounts && keyIds.length > 1) body.eachKey = true;
     const result = await api.checkup(body);
     adoptBatch(result?.runs || [], result?.batchId, { openDetect: dlg.el.open });
     toast(t("checkup.started", { n: result?.runs?.length ?? chosen.size }), "ok");
@@ -117,7 +125,7 @@ function openCheckup(provider) {
           paint();
         },
       })),
-      keyList ? h("div", { class: "stack gap-6" }, h("span", { class: "field-label", text: t("checkup.keys") }), keyList, keyHint) : null,
+      keyList ? h("div", { class: "stack gap-6" }, h("span", { class: "field-label", text: t(accounts ? "checkup.accts" : "checkup.keys") }), keyList, keyHint) : null,
       h("div", { class: "stack" },
         h("div", { class: "row" }, h("span", { class: "field-label grow", text: t("checkup.models", { n: models.length }) }),
           button(t("common.all"), { sm: true, variant: "ghost", onClick: () => setAll(true) }),
@@ -128,6 +136,7 @@ function openCheckup(provider) {
     ],
     footer: [button(t("common.cancel"), { onClick: () => dlg.close() }), startBtn],
   });
+  ready = true;
   paint();
 }
 
@@ -295,7 +304,7 @@ export function mount(root) {
       if (ui.providerId && cell.providerId !== ui.providerId) return false;
       if (ui.abnormal && !(isAbnormal(cell))) return false;
       if (!statOk(cell)) return false;
-      if (q && !`${cell.model} ${cell.providerName} ${cell.last?.topName || ""}`.toLowerCase().includes(q)) return false;
+      if (q && !`${cell.model} ${cell.providerName} ${cell.account || ""} ${cell.last?.topName || ""}`.toLowerCase().includes(q)) return false;
       return true;
     });
     // 同样的筛选（仅看异常 / 供应商 / 搜索）也作用在路由组的成员上。
@@ -361,7 +370,7 @@ export function mount(root) {
   // 一个路由组：和供应商分组同一套折叠；里面每个成员一格。
   function memberCell(group, member) {
     const usable = memberUsable(member);
-    const viaGateway = Boolean(member.keyId) && providerById(member.providerId)?.kind === "gateway";
+    const viaGateway = Boolean(member.keyId) && providerById(member.providerId)?.kind === "gateway" && !String(member.keyId).startsWith("acct:");
     const query = `group=${encodeURIComponent(group.id)}&member=${encodeURIComponent(member.ref)}`;
     return {
       ...member,
@@ -425,6 +434,13 @@ export function mount(root) {
     return el;
   }
 
+  // 有订阅账号格子时：写“N 个模型 · K 个账号”，模型数不把账号格子重复算进去。
+  function groupCountText(cells) {
+    const models = new Set(cells.map((cell) => cell.model)).size;
+    const accts = new Set(cells.filter((cell) => cell.account).map((cell) => cell.account)).size;
+    return accts ? t("board.groupCountAccts", { n: models, k: accts }) : t("board.groupCount", { n: cells.length });
+  }
+
   function groupEl(providerId, cells) {
     const provider = providerById(providerId);
     const name = provider?.name || cells[0]?.providerName || providerId;
@@ -435,7 +451,7 @@ export function mount(root) {
       icon("right", 14), h("span", { class: "ellipsis", text: name }),
       provider ? h("span", { class: `chip ${provider.kind === "gateway" ? "" : "accent"}`, text: t(provider.kind === "gateway" ? "kind.gateway" : "kind.key") }) : null,
       provider?.off && provider.source === "manual" ? h("span", { class: "chip off", text: t("common.off") }) : null,
-      h("span", { class: "small faint mono", text: t("board.groupCount", { n: cells.length }) }),
+      h("span", { class: "small faint mono", text: groupCountText(cells) }),
       bad ? h("span", { class: "verdict", dataset: { v: "mismatch" } }, icon("warn", 12), h("span", { text: t("board.groupBad", { n: bad }) })) : null);
     toggleBtn.addEventListener("click", () => {
       const now = toggleBtn.getAttribute("aria-expanded") !== "true";
@@ -461,9 +477,12 @@ export function mount(root) {
     const isMember = Boolean(cell.memberRef);
     const active = [...state.runs.values()].some((run) => isActive(run) && (isMember
       ? run.group?.id === cell.groupId && run.group?.ref === cell.memberRef
-      : !run.group && run.target?.providerId === cell.providerId && run.target?.model === cell.model));
-    const detectHref = cell.detectHref === undefined ? `#/detect?provider=${encodeURIComponent(cell.providerId)}&model=${encodeURIComponent(cell.model)}` : cell.detectHref;
-    const trendHref = cell.trendHref || `#/history?provider=${encodeURIComponent(cell.providerId)}&model=${encodeURIComponent(cell.model)}&trend=1`;
+      : !run.group && run.target?.providerId === cell.providerId && run.target?.model === cell.model && (!cell.keyId || run.target?.keyId === cell.keyId)));
+    // 订阅账号的格子：第二行写账号，检测 / 趋势都带上这个账号。
+    const keyQuery = cell.keyId ? `&key=${encodeURIComponent(cell.keyId)}` : "";
+    if (cell.account && !cell.sub) cell = { ...cell, sub: cell.account };
+    const detectHref = cell.detectHref === undefined ? `#/detect?provider=${encodeURIComponent(cell.providerId)}&model=${encodeURIComponent(cell.model)}${keyQuery}` : cell.detectHref;
+    const trendHref = cell.trendHref || `#/history?provider=${encodeURIComponent(cell.providerId)}&model=${encodeURIComponent(cell.model)}${keyQuery}&trend=1`;
     const title = cell.title || cell.model;
     // 已下线的模型不能再检测：按钮置灰点不动；趋势和上次记录照常可看。
     const detectAction = () => (cell.delisted
