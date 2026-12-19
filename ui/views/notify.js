@@ -10,7 +10,7 @@ import { getLang } from "../i18n.js";
 
 export const CHANNEL_TYPES = ["desktop", "browser", "webhook", "qq", "wecom", "dingtalk", "feishu", "telegram"];
 const EVENTS = ["result", "abnormal", "failed", "gone", "recovered"];
-const SOURCES = ["schedule", "manual", "checkup"];
+const SOURCES = ["schedule", "manual", "checkup", "caps"];
 // 每种渠道的密钥字段（服务端存进 secrets.json）。
 const SECRET_FIELDS = { webhook: ["url", "headers"], qq: ["accessToken", "appSecret"], wecom: ["url"], dingtalk: ["url", "secret"], feishu: ["url", "secret"], telegram: ["botToken"] };
 

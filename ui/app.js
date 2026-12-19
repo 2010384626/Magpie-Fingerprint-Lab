@@ -9,14 +9,15 @@ import { mountBankField } from "./bankfield.js";
 import { fmtDate, fmtFull, relTime, channelName } from "./format.js";
 import { button, menuButton, toast, toastError, skeleton, errorState, sweepEmptyArt } from "./components/ui.js";
 import * as detect from "./views/detect.js";
+import * as caps from "./views/caps.js";
 import * as board from "./views/board.js";
 import * as history from "./views/history.js";
 import * as schedules from "./views/schedules.js";
 import * as settings from "./views/settings.js";
 import { showPopup } from "./views/notify.js";
 
-const VIEWS = { detect, board, history, schedules, settings };
-const NAV = ["detect", "board", "history", "schedules", "settings"];
+const VIEWS = { detect, caps, board, history, schedules, settings };
+const NAV = ["detect", "caps", "board", "history", "schedules", "settings"];
 
 /* ── URL 参数（只在首次加载读一次） ── */
 const params = new URLSearchParams(location.search);
@@ -247,6 +248,10 @@ function startEvents() {
       if (data?.id) setRun(data);
     } else if (name === "row") {
       emit("row", data);
+    } else if (name === "caps") {
+      emit("caps", data);
+    } else if (name === "capsBank") {
+      emit("capsBank", data);
     } else if (name === "providers") {
       if (!applyProviders(data)) reloadBootstrap().catch(() => {});
     } else if (name === "bank") {

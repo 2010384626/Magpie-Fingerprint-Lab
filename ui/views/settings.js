@@ -973,6 +973,57 @@ function bankTab(root) {
 }
 
 /* ───────── 运行与存储 ───────── */
+// 检测代理：全局三选一（跟随环境 / 指定地址 / 不使用），再按供应商覆盖。只影响直连的供应商；
+// 经 magpie 网关的请求是本机回环，走不走代理由 magpie 自己决定。
+function proxySection(fail) {
+  const saved = () => toast(t("common.saved"), "ok");
+  const mode = state.settings.proxyMode || "env";
+  const url = h("input", { class: "input mono", type: "text", spellcheck: false, autocomplete: "off",
+    value: state.settings.proxyUrl || "", placeholder: "http://127.0.0.1:7890" });
+  const urlField = field(t("runtime.proxy.url"), url, t("runtime.proxy.url.hint"));
+  urlField.hidden = mode !== "custom";
+  const modes = segmented({
+    value: mode, label: t("runtime.proxy.mode"),
+    options: ["env", "custom", "off"].map((value) => ({ value, label: t(`runtime.proxy.mode.${value}`) })),
+    onChange: (value) => {
+      urlField.hidden = value !== "custom";
+      if (value === "custom" && !validUrl(url.value.trim())) {
+        url.focus();
+        return;
+      }
+      saveSettings(value === "custom" ? { proxyMode: value, proxyUrl: url.value.trim() } : { proxyMode: value }).then(saved).catch(fail);
+    },
+  });
+  url.addEventListener("change", () => {
+    const value = url.value.trim();
+    if (!validUrl(value)) {
+      toast(t("runtime.proxy.invalid"), "error");
+      return;
+    }
+    saveSettings({ proxyMode: "custom", proxyUrl: value }).then(saved).catch(fail);
+  });
+
+  // 连通测试：用页面上当前的选择（含没保存的地址），请求一个公共地址。
+  const result = h("p", { class: "note mono", role: "status" });
+  const test = button(t("runtime.proxy.test"), { sm: true, icon: "link", onClick: async () => {
+    result.className = "note mono";
+    result.textContent = t("runtime.proxy.testing");
+    const current = state.settings.proxyMode || "env";
+    const reply = await api.testProxy({ proxyMode: current, proxyUrl: current === "custom" ? url.value.trim() : state.settings.proxyUrl || "" }).catch((e) => ({ ok: false, error: String(e.message || e) }));
+    result.className = reply.ok ? "note mono note-ok" : "note mono warn";
+    result.textContent = reply.ok
+      ? t("runtime.proxy.ok", { status: reply.status, ms: reply.ms, via: t(`runtime.proxy.via.${reply.via}`), target: reply.target })
+      : t("runtime.proxy.bad", { error: reply.error || "", via: reply.via ? t(`runtime.proxy.via.${reply.via}`) : "" });
+  } });
+
+  return h("section", { class: "stack gap-12", style: "max-width:640px", "aria-label": t("runtime.proxy") },
+    h("h2", { class: "sub-title", text: t("runtime.proxy") }),
+    field(t("runtime.proxy.mode"), modes, t("runtime.proxy.mode.hint")),
+    urlField,
+    h("div", { class: "row gap-8" }, test),
+    result);
+}
+
 function runtimeTab(root) {
   const fail = (e) => toast(String(e.message || e), "error");
   const number = (key, min, max, step) => {
@@ -998,12 +1049,26 @@ function runtimeTab(root) {
       toast(t("runtime.exportDir.invalid"), "error");
     });
   });
+  // 绘图输出目录：实测里的画作另存到这里；空 = 只存在插件数据目录里。
+  const artDir = h("input", { class: "input mono", type: "text", spellcheck: false, autocomplete: "off", value: state.settings.artDir || "", placeholder: state.exportDefaultDir || "" });
+  artDir.addEventListener("change", () => {
+    const previous = state.settings.artDir || "";
+    saveSettings({ artDir: artDir.value.trim() }).then((settings) => {
+      artDir.value = settings.artDir || "";
+      toast(t("common.saved"), "ok");
+    }).catch(() => {
+      state.settings.artDir = previous;
+      artDir.value = previous;
+      toast(t("runtime.artDir.invalid"), "error");
+    });
+  });
   // 自动重试：上游临时出错时整条样本重新取，对所有检测（手动、体检、定时）生效。
   const retries = segmented({
     value: state.settings.retries ?? 0, label: t("runtime.retries"),
     options: [0, 1, 2, 3].map((n) => ({ value: n, label: n ? String(n) : t("runtime.retries.off") })),
     onChange: (v) => saveSettings({ retries: v }).then(() => toast(t("common.saved"), "ok")).catch(fail),
   });
+  const proxy = proxySection(fail);
   // 现在存了多少条：列表接口顺带给的 total。
   const stored = h("p", { class: "note mono", role: "status" });
   let timer = 0;
@@ -1019,11 +1084,14 @@ function runtimeTab(root) {
       field(t("runtime.concurrency"), number("concurrency", 1, 16, 1), t("runtime.concurrency.hint")),
       field(t("runtime.retries"), retries, t("runtime.retries.hint"))),
     h("hr", { class: "divider" }),
+    proxy,
+    h("hr", { class: "divider" }),
     h("section", { class: "stack gap-12", style: "max-width:560px", "aria-label": t("runtime.store") },
       h("h2", { class: "sub-title", text: t("runtime.store") }),
       field(t("runtime.keepRuns"), number("keepRuns", 10, 100000, 10), t("runtime.keepRuns.hint")),
       stored,
-      field(t("runtime.exportDir"), exportDir, t("runtime.exportDir.hint")))));
+      field(t("runtime.exportDir"), exportDir, t("runtime.exportDir.hint")),
+      field(t("runtime.artDir"), artDir, t("runtime.artDir.hint")))));
   count();
   return [on("row", () => {
     clearTimeout(timer);

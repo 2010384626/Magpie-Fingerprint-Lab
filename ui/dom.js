@@ -92,6 +92,7 @@ const ICONS = {
   edit: "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
   detect: "M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M9 9.5v5M12 7.5v9M15 10.5v3",
   board: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
+  caps: "M4 18a8 8 0 1 1 16 0M12 18l3.5-5M7 14.5l-1.5-.8M17 14.5l1.5-.8M12 10V8.5",
   history: "M4 6h16M4 12h16M4 18h10",
   schedules: "M12 4a8 8 0 1 0 0 16a8 8 0 0 0 0-16zM12 8v4l3 2",
   settings: "M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4",

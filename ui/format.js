@@ -312,13 +312,16 @@ export function normalizeConfig(config) {
   return out;
 }
 
-export function configSummary(config) {
+// caps：实测用的摘要，没有流式 / 并行 / 宽松 / 轮数（实测配置里没有这几项）。
+export function configSummary(config, { caps = false } = {}) {
   const c = normalizeConfig(config);
   const parts = [apiShort(c.api), clientLabel(c.client) + (c.client === "standard" ? "" : ` ${c.clientMode}`)];
-  parts.push(c.stream ? t("cfg.sum.stream") : t("cfg.sum.nostream"));
-  parts.push(c.parallel ? t("cfg.sum.parallel") : t("cfg.sum.serial"));
-  parts.push(c.lenient ? t("cfg.sum.lenient") : t("cfg.sum.strict"));
-  parts.push(t("cfg.sum.rounds", { n: c.rounds }));
+  if (!caps) {
+    parts.push(c.stream ? t("cfg.sum.stream") : t("cfg.sum.nostream"));
+    parts.push(c.parallel ? t("cfg.sum.parallel") : t("cfg.sum.serial"));
+    parts.push(c.lenient ? t("cfg.sum.lenient") : t("cfg.sum.strict"));
+    parts.push(t("cfg.sum.rounds", { n: c.rounds }));
+  }
   parts.push(`effort ${effortLabel(c)}`);
   if (c.serviceTier && c.serviceTier !== "default") parts.push(c.serviceTier);
   return parts.join(" · ");

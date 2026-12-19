@@ -7,6 +7,13 @@ import { applyItem, removeItem, setList } from "../actions.js";
 import { relTime, fmtTime, fmtInterval, VERDICTS, DEFAULT_CONFIG, clone, groupById, enabledMembers, providerRef, providerRefText, memberLabel, skipReason } from "../format.js";
 import { button, select, segmented, toggle, toast, dialog, confirmDialog, field, empty, errorState, skeleton, verdictBadge, statusBadge, keyControl, goneTag } from "../components/ui.js";
 import { adoptBatch } from "./detect.js";
+import { bankName } from "./caps.js";
+
+// 能力实测里可以定时跑的项（上下文容量和大海捞针太耗 token，只能手动）。
+const CAP_TESTS = ["tool", "stream", "vision", "maxout", "qa", "draw"];
+const CAP_MAX_TOKENS = [4096, 8192, 16384, 32768, 65536, 128000];
+let capsBank = null;
+const loadCapsBank = () => (capsBank ? Promise.resolve(capsBank) : api.caps().then((reply) => (capsBank = reply?.bank || { prompts: [], questions: [] })));
 
 const INTERVALS = [30, 60, 180, 360, 720, 1440];
 const pad = (n) => String(n).padStart(2, "0");
@@ -53,6 +60,9 @@ function openEditor(existing) {
     name: "", enabled: true, targets: [], presetId: presetById(state.settings.defaultPresetId)?.id || state.presets[0]?.id || "",
     everyMinutes: 360, jitterPct: 10, dailyMax: 8,
   };
+  draft.kind = draft.kind === "caps" ? "caps" : "detect";
+  draft.capTests = Array.isArray(draft.capTests) && draft.capTests.length ? [...draft.capTests] : ["tool", "stream", "vision", "qa"];
+  draft.capOptions = { maxTokens: 8192, questions: [], prompts: [], ...(draft.capOptions || {}) };
   if (!draft.targets.length) {
     const first = state.providers.find((p) => !p.off) || state.providers[0];
     if (first) draft.targets.push({ providerId: first.id, model: "*" });
@@ -67,6 +77,13 @@ function openEditor(existing) {
   const cost = h("p", { class: "note mono" });
 
   const paintCost = () => {
+    if (draft.kind === "caps") {
+      const n = targetCount(draft.targets);
+      const perDay = Math.floor(1440 / Math.max(1, draft.everyMinutes));
+      const runsPerDay = Math.max(1, draft.dailyMax > 0 ? Math.min(perDay, draft.dailyMax) : perDay);
+      cost.textContent = t("sched.caps.cost", { targets: n, tests: draft.capTests.length, perDay: runsPerDay * n });
+      return;
+    }
     const rounds = presetById(draft.presetId)?.config?.rounds || DEFAULT_CONFIG.rounds;
     const n = targetCount(draft.targets);
     const perDay = Math.floor(1440 / Math.max(1, draft.everyMinutes));
@@ -77,7 +94,7 @@ function openEditor(existing) {
 
   // 目标行：有路由组时最前面多一个“供应商 / 路由组”的选择。
   const paintTargets = () => {
-    const typed = state.groups.length > 0;
+    const typed = state.groups.length > 0 && draft.kind !== "caps";
     fill(targetRows, draft.targets.map((target, index) => {
       const isGroup = Boolean(target.groupId);
       const typeSelect = typed ? select({
@@ -197,6 +214,61 @@ function openEditor(existing) {
     paintCost();
   });
 
+  // 种类：指纹检测 / 能力实测。实测只接受供应商 + 模型，切过去时把路由组目标换掉。
+  const capsBox = h("div", { class: "stack gap-12", hidden: draft.kind !== "caps" });
+  const presetField = h("div", {});
+  const paintCaps = () => {
+    const testBoxes = h("div", { class: "check-list cap-tests" }, CAP_TESTS.map((id) => {
+      const box = h("input", { type: "checkbox", class: "check", checked: draft.capTests.includes(id) });
+      box.addEventListener("change", () => {
+        draft.capTests = box.checked ? [...new Set([...draft.capTests, id])] : draft.capTests.filter((item) => item !== id);
+        paintCaps();
+        paintCost();
+      });
+      return h("label", { class: "check-row" }, box, h("span", { class: "stack gap-2" }, h("b", { text: t(`caps.test.${id}`) })));
+    }));
+    const extra = [];
+    if (draft.capTests.includes("maxout")) {
+      extra.push(field(t("caps.opt.maxTokens"), select({ value: String(draft.capOptions.maxTokens || 8192), options: CAP_MAX_TOKENS.map((n) => ({ value: String(n), label: n.toLocaleString() })),
+        onChange: (value) => {
+          draft.capOptions.maxTokens = Number(value);
+        } })));
+    }
+    const picks = (key, list, label) => {
+      const chosen = draft.capOptions[key].length ? draft.capOptions[key] : [list[0]?.id].filter(Boolean);
+      draft.capOptions[key] = chosen;
+      return field(label, h("div", { class: "check-list inline" }, list.map((item) => {
+        const box = h("input", { type: "checkbox", class: "check", checked: chosen.includes(item.id) });
+        box.addEventListener("change", () => {
+          const next = box.checked ? [...new Set([...draft.capOptions[key], item.id])] : draft.capOptions[key].filter((id) => id !== item.id);
+          draft.capOptions[key] = next.length ? next : draft.capOptions[key];
+          if (!next.length) box.checked = true;
+        });
+        return h("label", { class: "check-row" }, box, h("span", { text: bankName(item) }));
+      })));
+    };
+    if (capsBank && draft.capTests.includes("qa") && capsBank.questions.length) extra.push(picks("questions", capsBank.questions, t("caps.opt.questions")));
+    if (capsBank && draft.capTests.includes("draw") && capsBank.prompts.length) extra.push(picks("prompts", capsBank.prompts, t("caps.opt.prompts")));
+    fill(capsBox, field(t("caps.tests"), testBoxes, t("sched.caps.hint")), extra);
+  };
+  const kindSeg = segmented({
+    value: draft.kind,
+    options: [{ value: "detect", label: t("sched.kind.detect") }, { value: "caps", label: t("sched.kind.caps") }],
+    onChange: (value) => {
+      draft.kind = value;
+      if (value === "caps") {
+        const first = state.providers.find((p) => !p.off) || state.providers[0];
+        draft.targets = draft.targets.filter((target) => !target.groupId);
+        if (!draft.targets.length && first) draft.targets.push({ providerId: first.id, model: first.models?.[0]?.id || "*" });
+      }
+      capsBox.hidden = value !== "caps";
+      paintTargets();
+      paintCaps();
+    },
+  });
+  kindSeg.setAttribute("aria-label", t("sched.kind"));
+  loadCapsBank().then(() => paintCaps()).catch(() => {});
+
   const save = async () => {
     draft.name = name.value.trim();
     if (!draft.name) {
@@ -208,12 +280,18 @@ function openEditor(existing) {
       toast(t("sched.needTarget"), "error");
       return;
     }
+    if (draft.kind === "caps" && !draft.capTests.length) {
+      toast(t("caps.needTest"), "error");
+      return;
+    }
     const body = {
       name: draft.name, enabled: draft.enabled !== false, targets: draft.targets.map((target) => (target.groupId
         ? { groupId: target.groupId, ...(target.includeOff ? { includeOff: true } : {}) }
         : { providerId: target.providerId, model: target.model, ...(target.keyId ? { keyId: target.keyId } : {}) })),
       presetId: draft.presetId, everyMinutes: draft.everyMinutes, jitterPct: draft.jitterPct ?? 0, dailyMax: draft.dailyMax ?? 0,
       activeHours: limitHours ? [hours[0], hours[1]] : null,
+      kind: draft.kind,
+      ...(draft.kind === "caps" ? { capTests: draft.capTests, capOptions: draft.capOptions } : {}),
     };
     const saved = existing ? await api.updateSchedule(existing.id, body) : await api.createSchedule(body);
     applyItem("schedules", saved, "schedule");
@@ -225,12 +303,14 @@ function openEditor(existing) {
     title: existing ? t("sched.edit") : t("sched.create"),
     body: [
       field(t("sched.name"), name),
+      field(t("sched.kind"), kindSeg),
       h("div", { class: "field" }, h("span", { class: "field-label", text: t("sched.targets") }), targetRows,
         h("div", {}, button(t("detect.addTarget"), { icon: "plus", sm: true, variant: "ghost", disabled: !state.providers.length && !state.groups.length, onClick: () => {
           const first = state.providers.find((p) => !p.off) || state.providers[0];
           draft.targets.push(first ? { providerId: first.id, model: "*" } : { groupId: state.groups[0].id });
           paintTargets();
         } }))),
+      capsBox,
       field(t("detect.preset"), select({
         value: draft.presetId, options: state.presets.map((p) => ({ value: p.id, label: presetName(p.name) })),
         onChange: (id) => {
@@ -344,7 +424,9 @@ export function mount(root) {
         h("div", { class: "main" },
           enable,
           h("span", {}, targetsSummary(schedule.targets)),
-          h("span", {}, h("span", { class: "chip", text: preset ? presetName(preset.name) : t("sched.presetGone") }), " ", h("span", { class: "mono", text: bits.join(" · ") })),
+          h("span", {}, schedule.kind === "caps" ? [h("span", { class: "chip accent", text: t("sched.kind.caps") }), " "] : null,
+            h("span", { class: "chip", text: preset ? presetName(preset.name) : t("sched.presetGone") }), " ", h("span", { class: "mono", text: bits.join(" · ") })),
+          schedule.kind === "caps" ? h("span", { text: (schedule.capTests || []).map((id) => t(`caps.test.${id}`)).join("、") }) : null,
           h("span", { class: "row wrap" },
             h("span", { text: `${t("sched.last")} ${schedule.lastRunAt ? relTime(schedule.lastRunAt) : t("sched.never")}`, title: schedule.lastRunAt ? fmtTime(schedule.lastRunAt, { seconds: true }) : "" }),
             statusEl(schedule), skippedEl(schedule),
@@ -352,6 +434,10 @@ export function mount(root) {
         h("div", { class: "acts" },
           button(t("sched.runNow"), { sm: true, icon: "play", onClick: async () => {
             const result = await api.runSchedule(schedule.id);
+            if (schedule.kind === "caps") {
+              toast(t("sched.caps.started", { n: result?.caps?.length || 0 }), "ok");
+              return;
+            }
             const runs = result?.runs || [];
             if (runs.length) adoptBatch(runs, result.batchId);
             toast(t("sched.started", { n: runs.length || targetCount(schedule.targets) }), "ok");

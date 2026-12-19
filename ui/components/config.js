@@ -7,7 +7,8 @@ import { DEFAULT_CONFIG, effortOptions, normalizeConfig, CARBON, allCarbon } fro
 import { segmented, toggle, field } from "./ui.js";
 
 // models：可选，返回当前要检测的模型 id 列表（检测页用），用来收窄推理强度的档位。
-export function configForm({ value, onChange, models }) {
+// caps：实测页用，去掉检测轮数和四个开关（流式、并行、宽松、自动验证），这几项只对指纹检测有意义。
+export function configForm({ value, onChange, models, caps = false }) {
   const modelList = () => (typeof models === "function" ? models() : []) || [];
   let config = normalizeConfig(value);
   const change = (patch) => {
@@ -91,7 +92,7 @@ export function configForm({ value, onChange, models }) {
     if (Number.isFinite(seconds) && seconds >= 5 && seconds <= 3600) change({ timeoutSec: seconds });
     else timeout.value = String(config.timeoutSec);
   });
-  const timeoutField = field(t("cfg.timeout"), timeout, t("cfg.timeout.hint"));
+  const timeoutField = field(t("cfg.timeout"), timeout, t(caps ? "cfg.timeout.hint.caps" : "cfg.timeout.hint"));
 
   const stream = toggle({ label: t("cfg.stream"), hint: t("cfg.stream.hint"), checked: config.stream, onChange: (v) => change({ stream: v }) });
   const parallel = toggle({ label: t("cfg.parallel"), hint: t("cfg.parallel.hint"), checked: config.parallel, onChange: (v) => change({ parallel: v }) });
@@ -120,9 +121,9 @@ export function configForm({ value, onChange, models }) {
     // 两栏：左 = 接口协议 / 客户端方式 / 推理强度；右 = 服务等级 / 检测轮数 / 超时。窄了就按这个顺序叠成一栏。
     h("div", { class: "cfg-cols" },
       h("div", { class: "cfg-col" }, apiField, clientField, effortField),
-      h("div", { class: "cfg-col" }, tierField, roundsField, timeoutField)),
-    h("hr", { class: "divider" }),
-    h("div", { class: "cfg-toggles four" }, stream, parallel, lenient, autoVerify));
+      h("div", { class: "cfg-col" }, tierField, caps ? null : roundsField, timeoutField)),
+    caps ? null : h("hr", { class: "divider" }),
+    caps ? null : h("div", { class: "cfg-toggles four" }, stream, parallel, lenient, autoVerify));
 
   el.set = (next) => {
     config = normalizeConfig(next);
