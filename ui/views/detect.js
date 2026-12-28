@@ -4,7 +4,7 @@ import { t, presetName } from "../i18n.js";
 import { api } from "../api.js";
 import { state, on, emit, setRun, isActive, providerById, presetById, upsert } from "../store.js";
 import { DEFAULT_CONFIG, normalizeConfig, configSummary, relTime, validSamples, overridesFor, fmtPct, sampleStatus, isLiveStatus, runKeyLabel,
-  groupById, groupLabel, routingLabel, memberUsable, memberWhyNot, memberLabel, skipReason, protocolIssueOf } from "../format.js";
+  groupById, groupLabel, routingLabel, memberUsable, memberWhyNot, memberLabel, skipReason, protocolIssueOf, grayOffProviders } from "../format.js";
 import { button, combobox, select, segmented, field, tabs, toggle, toast, toastError, promptDialog, empty, statusBadge, verdictBadge, keyControl, KEY_EACH } from "../components/ui.js";
 import { configForm } from "../components/config.js";
 import { applyProviders, requestPrompts } from "../actions.js";
@@ -305,11 +305,14 @@ export function mount(root, route) {
     } });
     const providerBox = combobox({
       value: target.providerId, placeholder: t("detect.pickProvider"), emptyText: t("detect.noMatch"),
-      options: () => state.providers.map((p) => ({
+      options: () => [...state.providers.map((p) => ({
         value: p.id, label: p.name || p.id, sub: t("detect.modelCount", { n: p.models?.length || 0 }),
         // “已停用”只可能是手动添加的供应商自己的开关：magpie 里停用的供应商服务端已经不列出来了。
         chips: [{ text: t(p.kind === "gateway" ? "kind.gateway" : "kind.key"), cls: p.kind === "gateway" ? "" : "accent" }, p.off && p.source === "manual" ? { text: t("common.off"), cls: "off" } : null].filter(Boolean),
-      })),
+      })), ...grayOffProviders().map((p) => ({
+        value: p.id, label: p.name || p.id, sub: t("detect.modelCount", { n: p.models?.length || 0 }), disabled: true,
+        chips: [{ text: t("provider.hidden"), cls: "off" }],
+      }))],
       onChange: (id) => {
         const next = providerById(id);
         target.providerId = id;

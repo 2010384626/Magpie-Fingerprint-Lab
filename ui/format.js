@@ -240,6 +240,8 @@ export const memberWhyNot = (member) => t(member?.providerOff ? "group.skip.prov
 
 /* ── 对供应商的旧引用（定时 / 覆盖规则 / 记录筛选里存下来的 id） ── */
 export const hiddenProvider = (id) => (state.hiddenProviders || []).find((item) => item.id === id) || null;
+// 设置里「magpie 中停用的供应商」选了置灰：这些供应商照样列出，但只能看、不能测。
+export const grayOffProviders = () => (state.settings?.offProviders === "gray" ? state.hiddenProviders || [] : []);
 /** 引用的状态：'ok' 在列表里；'hidden' 在 magpie 里停用了（知道名字）；'gone' 哪儿都找不到。 */
 export function providerRef(id) {
   const provider = state.providers.find((item) => item.id === id);

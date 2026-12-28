@@ -4,7 +4,7 @@ import { t, presetName } from "../i18n.js";
 import { api } from "../api.js";
 import { state, on, isActive, providerById, presetById, local } from "../store.js";
 import { lineField } from "../linefield.js";
-import { SEVERITY, ABNORMAL, isAbnormal, relTime, fmtPct, fmtTime, DEFAULT_CONFIG, routingLabel, memberLabel, memberUsable, memberWhyNot } from "../format.js";
+import { SEVERITY, ABNORMAL, isAbnormal, relTime, fmtPct, fmtTime, DEFAULT_CONFIG, routingLabel, memberLabel, memberUsable, memberWhyNot, grayOffProviders, hiddenProvider } from "../format.js";
 import { button, select, toast, dialog, field, skeleton, empty, errorState, verdictBadge, statusBadge } from "../components/ui.js";
 import { adoptBatch } from "./detect.js";
 
@@ -227,7 +227,8 @@ export function mount(root) {
   function paintProviderFilter() {
     fill(providerSlot, select({
       aria: t("col.provider"), value: ui.providerId,
-      options: [{ value: "", label: t("filter.allProviders") }, ...state.providers.map((p) => ({ value: p.id, label: presetName(p.name) }))],
+      options: [{ value: "", label: t("filter.allProviders") }, ...state.providers.map((p) => ({ value: p.id, label: presetName(p.name) })),
+        ...grayOffProviders().map((p) => ({ value: p.id, label: `${presetName(p.name)}（${t("provider.hidden")}）` }))],
       onChange: (id) => {
         ui.providerId = id;
         render();
@@ -279,7 +280,8 @@ export function mount(root) {
     }
     // 已下线的格子照常画出来，但不计入顶部汇总。
     const cells = allCells();
-    const counted = cells.filter((cell) => !cell.delisted);
+    // 置灰的停用供应商同样不计入汇总。
+    const counted = cells.filter((cell) => !cell.delisted && !cell.offInMagpie);
     const checked = counted.filter((cell) => cell.last && cell.last.verdict);
     const count = (set) => checked.filter((cell) => set.includes(cell.last.verdict)).length;
     const other = count(["unlisted", "failed"]);
@@ -302,6 +304,7 @@ export function mount(root) {
     const q = ui.q.trim().toLowerCase();
     const visible = cells.filter((cell) => {
       if (ui.providerId && cell.providerId !== ui.providerId) return false;
+      if (cell.offInMagpie && (ui.abnormal || ui.stat)) return false;
       if (ui.abnormal && !(isAbnormal(cell))) return false;
       if (!statOk(cell)) return false;
       if (q && !`${cell.model} ${cell.providerName} ${cell.account || ""} ${cell.last?.topName || ""}`.toLowerCase().includes(q)) return false;
@@ -443,14 +446,19 @@ export function mount(root) {
 
   function groupEl(providerId, cells) {
     const provider = providerById(providerId);
-    const name = provider?.name || cells[0]?.providerName || providerId;
+    // 在 magpie 里停用、设置为置灰显示的供应商：整组变灰，没有体检按钮，格子不能检测。
+    const offMagpie = !provider && cells.some((cell) => cell.offInMagpie);
+    const offInfo = offMagpie ? hiddenProvider(providerId) : null;
+    const name = provider?.name || offInfo?.name || cells[0]?.providerName || providerId;
+    const kind = provider?.kind || offInfo?.kind || "";
     const open = !ui.collapsed.has(providerId);
-    const bad = cells.filter((cell) => isAbnormal(cell)).length;
+    const bad = offMagpie ? 0 : cells.filter((cell) => isAbnormal(cell)).length;
     const grid = h("div", { class: "group-grid", hidden: !open }, open ? cells.map(cellEl) : null);
     const toggleBtn = h("button", { type: "button", class: "group-toggle", "aria-expanded": open ? "true" : "false" },
       icon("right", 14), h("span", { class: "ellipsis", text: name }),
-      provider ? h("span", { class: `chip ${provider.kind === "gateway" ? "" : "accent"}`, text: t(provider.kind === "gateway" ? "kind.gateway" : "kind.key") }) : null,
+      kind ? h("span", { class: `chip ${kind === "gateway" ? "" : "accent"}`, text: t(kind === "gateway" ? "kind.gateway" : "kind.key") }) : null,
       provider?.off && provider.source === "manual" ? h("span", { class: "chip off", text: t("common.off") }) : null,
+      offMagpie ? h("span", { class: "chip off", text: t("provider.hidden") }) : null,
       h("span", { class: "small faint mono", text: groupCountText(cells) }),
       bad ? h("span", { class: "verdict", dataset: { v: "mismatch" } }, icon("warn", 12), h("span", { text: t("board.groupBad", { n: bad }) })) : null);
     toggleBtn.addEventListener("click", () => {
@@ -464,10 +472,17 @@ export function mount(root) {
       syncHeads();
       grid.hidden = !now;
     });
-    return h("section", { class: "group", "aria-label": name },
+    return h("section", { class: `group${offMagpie ? " off-magpie" : ""}`, "aria-label": name, title: offMagpie ? t("board.offMagpieHint") : undefined },
       h("div", { class: "group-head" }, toggleBtn,
         provider ? button(t("board.checkup"), { sm: true, icon: "detect", disabled: !(provider.models || []).length, onClick: () => openCheckup(provider) }) : null),
       grid);
+  }
+
+  // 被自动禁用停用中的渠道：同一供应商、同一模型（格子分了密钥 / 账号时还要同一个）。
+  function autoOffFor(cell) {
+    const ref = (entry) => (entry.level === "account" ? `acct:${entry.ref}` : entry.ref);
+    return (state.autoOff?.entries || []).find((entry) => entry.providerId === cell.providerId && entry.model === cell.model
+      && (entry.level === "provider" || !cell.keyId || ref(entry) === cell.keyId));
   }
 
   function cellEl(cell) {
@@ -485,11 +500,14 @@ export function mount(root) {
     const trendHref = cell.trendHref || `#/history?provider=${encodeURIComponent(cell.providerId)}&model=${encodeURIComponent(cell.model)}${keyQuery}&trend=1`;
     const title = cell.title || cell.model;
     // 已下线的模型不能再检测：按钮置灰点不动；趋势和上次记录照常可看。
-    const detectAction = () => (cell.delisted
-      ? h("button", { type: "button", class: "btn btn-ghost btn-sm", disabled: true, title: t("board.delistedNoDetect"), text: t("board.detect") })
+    const detectAction = () => (cell.delisted || cell.offInMagpie
+      ? h("button", { type: "button", class: "btn btn-ghost btn-sm", disabled: true, title: t(cell.offInMagpie ? "board.offMagpieHint" : "board.delistedNoDetect"), text: t("board.detect") })
       : detectHref ? h("a", { class: "btn btn-ghost btn-sm", href: detectHref, text: t("board.detect") }) : null);
-    if (cell.delisted) cell = { ...cell, dim: true, tag: t("board.delisted") };
+    if (cell.offInMagpie) cell = { ...cell, dim: true };
+    else if (cell.delisted) cell = { ...cell, dim: true, tag: t("board.delisted") };
     else if (last?.cause === "model-gone" && !cell.tag) cell = { ...cell, tag: t("board.modelGone") };
+    else if (last?.cause === "route-mismatch" && !cell.tag) cell = { ...cell, tag: t("board.routeMismatch") };
+    else if (!cell.tag && autoOffFor(cell)) cell = { ...cell, tag: t("board.autoOff") };
     const el = h("article", { class: `cell${cell.dim ? " dim" : ""}`, dataset: { v }, "aria-label": title, title: cell.delisted ? t("board.delistedHint") : last?.cause === "model-gone" ? t("board.modelGoneHint") : undefined });
     add(el, h("div", { class: "cell-top" }, h("span", { class: `${isMember ? "" : "cell-model "}ellipsis grow`, text: title, title }),
       active ? statusBadge("running", t("run.status.running")) : last ? verdictBadge(v, t(`verdict.${v}`)) : cell.note ? null : h("span", { class: "small faint", text: t("board.never") })));
@@ -524,6 +542,7 @@ export function mount(root) {
     reloadTimer = setTimeout(() => load(true), 1200);
   };
   offs.push(on("row", queueReload));
+  offs.push(on("autoOff", () => render()));
   offs.push(on("providers", () => {
     paintProviderFilter();
     render();

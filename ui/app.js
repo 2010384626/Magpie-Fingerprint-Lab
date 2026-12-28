@@ -261,6 +261,9 @@ function startEvents() {
     } else if (name === "notifySettings") {
       if (data?.settings) state.notify = data.settings;
       emit("notify");
+    } else if (name === "autoOff") {
+      if (data?.autoOff) state.autoOff = data.autoOff;
+      emit("autoOff");
     } else if (name === "notifyStatus") {
       // 各渠道上次发送的结果。
       const list = Array.isArray(data?.channels) ? data.channels : [];

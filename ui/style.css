@@ -411,6 +411,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
 .member-row.off .name, .member-row.off .mono { color: var(--text-3); }
 .member-row .name { flex: 0 1 180px; }
 .cell.dim { opacity: .62; }
+.group.off-magpie .group-toggle { opacity: .7; }
 .tbl tr.batch-group td { height: 28px; font-size: 11px; font-weight: 500; color: var(--text-3); background: var(--surface-1); }
 .board-heading-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; }
 .board-heading { font-size: 12px; font-weight: 600; color: var(--text-2); margin: 0; }
@@ -635,6 +636,8 @@ button.cellx[aria-pressed="true"] { background: var(--surface-2); box-shadow: in
 .check-list.inline .check-row { padding: 4px 0; border: 0; align-items: center; }
 .check-list.inline .check-row .check { margin-top: 0; }
 .list-row.dim .main { opacity: .55; }
+.rules-body { transition: opacity .15s ease; }
+.rules-body.is-off { opacity: .55; }
 .list-row .acts .switch { margin-left: 4px; }
 .list-row .main .verdict { max-width: 100%; }
 .member-row .name.grow { flex: 1 1 auto; }

@@ -217,12 +217,18 @@ export function resultPanel({ readOnly = false, onVerify, onReveal } = {}) {
         probability !== null && probability < 0.75 ? t("result.lowConfidence") : ""),
       fact(t("result.validSamples"), round ? `${(round.samples || []).filter((s) => s && (s.state === "done" || s.state === "capped")).length}/${(round.samples || []).length || 3}` : `${valid}/${total}`, true),
       fact(t("result.route"), `${apiLabel(run.api || run.config?.api)} · ${clientLabel(run.client || run.config?.client)}`, false,
-        run.target?.route === "gateway" ? t("kind.gateway") : run.target?.route === "direct" ? t("kind.key") : ""),
+        run.target?.route === "gateway" ? [t("kind.gateway"), run.routeCheck ? t(`result.routeCheck.${run.routeCheck.status}`) : ""].filter(Boolean).join(" · ") : run.target?.route === "direct" ? t("kind.key") : ""),
       fact(t("result.bank"), run.bank?.builtAt ? fmtDate(run.bank.builtAt) : "—", true, run.bank?.sdkVersion ? `SDK ${run.bank.sdkVersion}` : ""));
     add(body, facts);
 
-    if (probability !== null && probability < 0.75) {
+    if (probability !== null && probability < 0.75 && verdict?.cause !== "route-mismatch") {
       add(body, h("div", { class: "note warn" }, icon("warn", 14), h("span", { text: t("result.lowConfidence.note") })));
+    }
+    // 路由对不上：结论已改成“未能判定”，这里补一句原来的指纹结论，方便排查。
+    const original = run.routeCheck?.status === "mismatch" ? run.routeCheck.original : null;
+    if (original) {
+      add(body, h("div", { class: "note warn" }, icon("warn", 14), h("span", { text: t("result.routeCheck.original", {
+        top: original.top || "—", pct: original.probability === null || original.probability === undefined ? "—" : fmtPct(original.probability) }) })));
     }
     add(body, rankingList(analysis, { verdict, expanded, onToggle: (next) => {
       expanded = next;

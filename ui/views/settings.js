@@ -11,9 +11,10 @@ import {
 } from "../components/ui.js";
 import { configForm } from "../components/config.js";
 import { notifyTab } from "./notify.js";
+import { autoOffTab } from "./autooff.js";
 
-// 顺序：常用、要先配的在前（供应商 → 预设与覆盖 → 客户端 → 通知），系统级的放后（运行与存储），参考库自动维护、侧栏已有入口，放最后。
-const TABS = ["providers", "presets", "clients", "notify", "runtime", "bank"];
+// 顺序：常用、要先配的在前（供应商 → 预设与覆盖 → 客户端 → 通知 → 自动禁用），系统级的放后（运行与存储），参考库自动维护、侧栏已有入口，放最后。
+const TABS = ["providers", "presets", "clients", "notify", "autooff", "runtime", "bank"];
 // 客户端卡片哪些是展开的：页面开着的时候记在内存里，默认全部收起。
 const openClients = new Set();
 const APIS = ["chat_completions", "responses", "messages", "gemini"];
@@ -1068,6 +1069,14 @@ function runtimeTab(root) {
     options: [0, 1, 2, 3].map((n) => ({ value: n, label: n ? String(n) : t("runtime.retries.off") })),
     onChange: (v) => saveSettings({ retries: v }).then(() => toast(t("common.saved"), "ok")).catch(fail),
   });
+  const offProviders = segmented({
+    value: state.settings.offProviders === "gray" ? "gray" : "hide", label: t("runtime.offProviders"),
+    options: ["hide", "gray"].map((v) => ({ value: v, label: t(`runtime.offProviders.${v}`) })),
+    onChange: (v) => saveSettings({ offProviders: v }).then(() => {
+      emit("providers");
+      toast(t("common.saved"), "ok");
+    }).catch(fail),
+  });
   const proxy = proxySection(fail);
   // 现在存了多少条：列表接口顺带给的 total。
   const stored = h("p", { class: "note mono", role: "status" });
@@ -1082,7 +1091,8 @@ function runtimeTab(root) {
     h("section", { class: "stack gap-12", style: "max-width:640px", "aria-label": t("runtime.run") },
       h("h2", { class: "sub-title", text: t("runtime.run") }),
       field(t("runtime.concurrency"), number("concurrency", 1, 16, 1), t("runtime.concurrency.hint")),
-      field(t("runtime.retries"), retries, t("runtime.retries.hint"))),
+      field(t("runtime.retries"), retries, t("runtime.retries.hint")),
+      field(t("runtime.offProviders"), offProviders, t("runtime.offProviders.hint"))),
     h("hr", { class: "divider" }),
     proxy,
     h("hr", { class: "divider" }),
@@ -1111,7 +1121,7 @@ export function mount(root, route, ctx) {
       location.hash = `#/settings/${next}`;
     },
   }), body);
-  const builders = { providers: providersTab, presets: presetsTab, clients: clientsTab, bank: bankTab, notify: notifyTab, runtime: runtimeTab };
+  const builders = { providers: providersTab, presets: presetsTab, clients: clientsTab, bank: bankTab, notify: notifyTab, autooff: autoOffTab, runtime: runtimeTab };
   const offs = builders[tab](body, ctx) || [];
   return () => {
     for (const off of offs) off();

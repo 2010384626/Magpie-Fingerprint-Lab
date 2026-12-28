@@ -208,7 +208,7 @@ function listView(root, route) {
         ui.verdict = v;
         changed();
       } }),
-      select({ aria: t("col.origin"), value: ui.origin, options: [{ value: "", label: t("filter.allOrigins") }, ...["manual", "schedule", "checkup"].map((v) => ({ value: v, label: t(`origin.${v}`) }))], onChange: (v) => {
+      select({ aria: t("col.origin"), value: ui.origin, options: [{ value: "", label: t("filter.allOrigins") }, ...["manual", "schedule", "checkup", "recheck"].map((v) => ({ value: v, label: t(`origin.${v}`) }))], onChange: (v) => {
         ui.origin = v;
         changed();
       } }),

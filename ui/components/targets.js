@@ -5,7 +5,7 @@ import { h, mount as fill } from "../dom.js";
 import { t, presetName } from "../i18n.js";
 import { api } from "../api.js";
 import { state, emit, providerById, presetById, upsert } from "../store.js";
-import { DEFAULT_CONFIG, normalizeConfig, configSummary, relTime, overridesFor, groupById, groupLabel, memberUsable, memberWhyNot } from "../format.js";
+import { DEFAULT_CONFIG, normalizeConfig, configSummary, relTime, overridesFor, groupById, groupLabel, memberUsable, memberWhyNot, grayOffProviders } from "../format.js";
 import { button, combobox, select, segmented, field, toast, promptDialog, empty, keyControl, KEY_EACH } from "./ui.js";
 import { configForm } from "./config.js";
 import { applyProviders } from "../actions.js";
@@ -143,10 +143,13 @@ export function targetPanel(draft, { onChange = () => {} } = {}) {
     } });
     const providerBox = combobox({
       value: target.providerId, placeholder: t("detect.pickProvider"), emptyText: t("detect.noMatch"),
-      options: () => state.providers.map((p) => ({
+      options: () => [...state.providers.map((p) => ({
         value: p.id, label: p.name || p.id, sub: t("detect.modelCount", { n: p.models?.length || 0 }),
         chips: [{ text: t(p.kind === "gateway" ? "kind.gateway" : "kind.key"), cls: p.kind === "gateway" ? "" : "accent" }, p.off && p.source === "manual" ? { text: t("common.off"), cls: "off" } : null].filter(Boolean),
-      })),
+      })), ...grayOffProviders().map((p) => ({
+        value: p.id, label: p.name || p.id, sub: t("detect.modelCount", { n: p.models?.length || 0 }), disabled: true,
+        chips: [{ text: t("provider.hidden"), cls: "off" }],
+      }))],
       onChange: (id) => {
         const next = providerById(id);
         target.providerId = id;
