@@ -2,6 +2,7 @@
 import { add, h, icon, mount as fill } from "../dom.js";
 import { t, presetName } from "../i18n.js";
 import { api } from "../api.js";
+import { restored } from "../recovery.js";
 import { state, on, isActive, providerById, presetById, local } from "../store.js";
 import { lineField } from "../linefield.js";
 import { SEVERITY, ABNORMAL, isAbnormal, relTime, fmtPct, fmtTime, DEFAULT_CONFIG, routingLabel, memberLabel, memberUsable, memberWhyNot, grayOffProviders, hiddenProvider } from "../format.js";
@@ -17,7 +18,12 @@ function loadCollapsed() {
     return new Set();
   }
 }
-const ui = { abnormal: false, providerId: "", q: "", stat: "", collapsed: loadCollapsed() };
+
+const ui = { abnormal: false, providerId: "", q: "", stat: "", ...restored.board, collapsed: loadCollapsed() };
+export function snapshot() {
+  const { abnormal, providerId, q, stat } = ui;
+  return { abnormal, providerId, q, stat };
+}
 // 顶部汇总的方块也是筛选：点一下只看这一类，再点一下取消。和顶部汇总的口径一致（已下线的不算）。
 const STAT_OF = { match: "match", weak: "doubt", family: "doubt", mismatch: "mismatch", unlisted: "other", failed: "other" };
 const statOf = (item) => (item?.last?.verdict ? STAT_OF[item.last.verdict] || "other" : "never");
