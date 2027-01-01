@@ -2,7 +2,6 @@
 import { add, h, icon, mount } from "../dom.js";
 import { t, getLang } from "../i18n.js";
 import { mountEmptyArt } from "../emptyart.js";
-import { reloading } from "../recovery.js";
 
 let seq = 0;
 export const uid = (prefix = "u") => `${prefix}${++seq}`;
@@ -32,7 +31,7 @@ export function errorText(error) {
   return String(error.message || error);
 }
 export const toastError = (error, prefix) => {
-  if (error?.name === "AbortError" || (reloading && error?.status === 401)) return;
+  if (error?.name === "AbortError") return;
   toast((prefix ? `${prefix}：` : "") + errorText(error), "error");
 };
 
@@ -344,8 +343,6 @@ export function combobox({ value = "", options, onChange, placeholder, free = fa
 
   sync();
   el.input = input;
-  // 重启时也保留还没按回车的自由输入，不触发 onChange 或提交。
-  el.pendingValue = () => free && typed ? input.value.trim() : undefined;
   el.set = (next) => {
     current = next;
     typed = false;
@@ -773,7 +770,6 @@ export function keyControl({ provider, value, onChange, cls, spread = false, eac
 }
 
 export function errorState(what, error, retry) {
-  if (reloading && error?.status === 401) return null;
   return h("div", { class: "empty error", role: "alert" },
     h("p", { text: what }), h("p", { class: "why", text: errorText(error) }),
     retry ? button(t("common.retry"), { icon: "refresh", onClick: retry }) : null);

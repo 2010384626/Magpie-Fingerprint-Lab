@@ -1,8 +1,7 @@
 // 入口：读 URL 参数 → 拉 bootstrap → 画外壳（左栏 + 顶栏）→ hash 路由 → 接 SSE。
 import { h, icon, brandMark, mount as fill } from "./dom.js";
 import { t } from "./i18n.js";
-import { api, connectEvents, sessionExpired } from "./api.js";
-import { interrupted, recoverSession, trackEdits } from "./recovery.js";
+import { api, connectEvents } from "./api.js";
 import { state, on, emit, setRun, isActive, local, runSeenAt } from "./store.js";
 import { applyTheme, applyLang, resolveLang, saveSettings, setBank, checkBank, applyBootstrap, reloadBootstrap, applyItem, setList, applyProviders } from "./actions.js";
 import { sweepLineFields } from "./linefield.js";
@@ -37,7 +36,6 @@ applyLang();
 applyTheme();
 
 const app = document.getElementById("app");
-trackEdits(app);
 if (state.params.embedded) app.dataset.embedded = "";
 
 let unmount = null;
@@ -45,7 +43,6 @@ let viewEl = null;
 let titleEl = null;
 let navEls = {};
 let connEl = null;
-let manualReload = null;
 let themeBtn = null;
 let bankParts = null;
 let activeCount = null;
@@ -68,12 +65,7 @@ const ctx = {
   relang() {
     applyLang();
     renderShell();
-    if (manualReload) {
-      // 只翻译外壳和恢复提示，保留原视图，避免丢失输入或重复请求失效的服务。
-      const id = parseRoute().path[0];
-      titleEl.textContent = t(state.ready ? `nav.${id}` : "app.title");
-      if (state.ready) navEls[id].setAttribute("aria-current", "page");
-    } else route();
+    route();
   },
 };
 
@@ -132,12 +124,11 @@ function renderShell() {
     h("span", { class: "small", text: resolveLang() === "zh" ? "EN" : "中文" }));
   langBtn.addEventListener("click", () => {
     const next = resolveLang() === "zh" ? "en" : "zh";
-    // 失效时只在本页切换语言，不再提交设置或重建尚未保存的表单。
-    if (sessionExpired) state.settings.lang = next;
-    else saveSettings({ lang: next }).catch(toastError);
+    const saving = saveSettings({ lang: next });
     ctx.relang();
+    saving.catch(toastError);
   });
-  if (!manualReload) viewEl = h("main", { class: "view", id: "view", tabIndex: -1 });
+  viewEl = h("main", { class: "view", id: "view", tabIndex: -1 });
   fill(app, rail, h("div", { class: "main" },
     h("header", { class: "topbar" }, titleEl, h("div", { class: "topbar-actions" }, connEl, langBtn, themeBtn)),
     viewEl));
@@ -149,19 +140,6 @@ function renderShell() {
 
 function paintConn() {
   if (!connEl) return;
-  if (manualReload) {
-    // 只在无法自动恢复时把提示和顶栏放在同一行网格，不重绘正在编辑的视图。
-    const topbar = titleEl.parentElement;
-    const row = h("div", {});
-    topbar.replaceWith(row);
-    connEl.remove();
-    connEl = null;
-    row.append(topbar, h("div", { class: "banner-line error", role: "alert" },
-      h("span", { class: "grow", text: t(manualReload.unsaved ? "conn.unsaved" : "conn.expired") }),
-      button(t("conn.reload"), { icon: "refresh", sm: true, onClick: () => location.reload() })));
-    return;
-  }
-  if (sessionExpired) connEl.hidden = true;
   connEl.dataset.s = state.conn;
   connEl.lastChild.textContent = t(`conn.${state.conn}`);
   connEl.title = t(`conn.${state.conn}`);
@@ -250,10 +228,6 @@ async function boot() {
   try {
     applyBootstrap(await api.bootstrap());
   } catch (error) {
-    if (sessionExpired) {
-      fill(viewEl); // 恢复入口由顶栏提供，移除加载骨架，不再显示第二条错误。
-      return;
-    }
     fill(viewEl, h("div", { class: "view-inner" }, errorState(t("err.bootstrap"), error, boot)));
     return;
   }
@@ -264,21 +238,9 @@ async function boot() {
   renderShell();
   route();
   startEvents();
-  if (interrupted) toast(t("conn.interrupted"), "info", { timeout: 8000 });
 }
 
 let stopEvents = null;
-// 服务重启时通过正常的页面导航取新口令。对话框、密钥等编辑内容不能存入历史记录。
-on("sessionExpired", (notice) => {
-  stopEvents?.();
-  recoverSession(notice, () => ({
-    detect: detect.snapshot(), caps: caps.snapshot(), history: history.snapshot(), board: board.snapshot(),
-  }), (reason) => {
-    manualReload = reason;
-    paintConn();
-  });
-});
-
 function startEvents() {
   stopEvents?.();
   stopEvents = connectEvents((name, data) => {
@@ -356,7 +318,7 @@ async function resync() {
 // 兜底：显示为进行中、但 6 秒没收到任何更新的检测，主动去问一次。
 // 事件丢了、或者操作的响应和事件到达的先后颠倒时，靠它把状态拉回正轨。
 setInterval(() => {
-  if (document.hidden || sessionExpired) return;
+  if (document.hidden) return;
   const now = Date.now();
   for (const run of state.runs.values()) {
     if (!isActive(run) || now - (runSeenAt.get(run.id) || 0) < 6000) continue;
