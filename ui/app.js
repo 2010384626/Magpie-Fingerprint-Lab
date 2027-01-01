@@ -1,7 +1,7 @@
 // 入口：读 URL 参数 → 拉 bootstrap → 画外壳（左栏 + 顶栏）→ hash 路由 → 接 SSE。
 import { h, icon, brandMark, mount as fill } from "./dom.js";
 import { t } from "./i18n.js";
-import { api, connectEvents } from "./api.js";
+import { api, connectEvents, onSessionExpired, sessionExpired } from "./api.js";
 import { state, on, emit, setRun, isActive, local, runSeenAt } from "./store.js";
 import { applyTheme, applyLang, resolveLang, saveSettings, setBank, checkBank, applyBootstrap, reloadBootstrap, applyItem, setList, applyProviders } from "./actions.js";
 import { sweepLineFields } from "./linefield.js";
@@ -112,6 +112,9 @@ function renderShell() {
 
   titleEl = h("h1", { class: "topbar-title" });
   connEl = h("span", { class: "conn", dataset: { s: state.conn }, role: "status" }, h("i", {}), h("span", {}));
+  connEl.addEventListener("click", () => {
+    if (state.conn === "expired") location.reload();
+  });
   // 主题：一个图标按钮（显示当前模式），点开是三项单选菜单。对应 settings.theme = light | dark | auto。
   themeBtn = menuButton({
     icon: THEME_ICONS[themeMode()], sm: false, title: t("top.theme"),
@@ -240,6 +243,34 @@ async function boot() {
   startEvents();
 }
 
+// 服务重启（口令已换）：没有未保存的输入就自动重载一次，拿新口令；否则在顶栏提示手动重载。
+// 一分钟内已经自动重载过的不再重载，避免代理丢头之类的情况下循环刷新。
+const RELOAD_GUARD = 60000;
+function hasUnsaved() {
+  if (document.querySelector("dialog[open]")) return true;
+  if ([...document.querySelectorAll('input[type=password], .input-wrap input')].some((el) => el.value)) return true;
+  const active = document.activeElement;
+  return Boolean(active?.matches?.("textarea, input:not([type=checkbox]):not([type=radio]):not([type=range])") && active.value);
+}
+function reloadOnce() {
+  try {
+    const last = Number(window.history.state?.fplabReloadAt) || 0;
+    if (Date.now() - last < RELOAD_GUARD) return false;
+    window.history.replaceState({ ...(window.history.state || {}), fplabReloadAt: Date.now() }, "");
+    window.location.reload();
+    return true;
+  } catch {
+    return false;
+  }
+}
+onSessionExpired(() => {
+  stopEvents?.();
+  stopEvents = null;
+  if (!hasUnsaved() && reloadOnce()) return;
+  state.conn = "expired";
+  paintConn();
+});
+
 let stopEvents = null;
 function startEvents() {
   stopEvents?.();
@@ -318,7 +349,7 @@ async function resync() {
 // 兜底：显示为进行中、但 6 秒没收到任何更新的检测，主动去问一次。
 // 事件丢了、或者操作的响应和事件到达的先后颠倒时，靠它把状态拉回正轨。
 setInterval(() => {
-  if (document.hidden) return;
+  if (document.hidden || sessionExpired) return;
   const now = Date.now();
   for (const run of state.runs.values()) {
     if (!isActive(run) || now - (runSeenAt.get(run.id) || 0) < 6000) continue;

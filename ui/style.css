@@ -126,7 +126,7 @@ button, input, select, textarea, optgroup, option { font: inherit; letter-spacin
 
 /* ───────── 外壳 ───────── */
 .app { display: grid; grid-template-columns: var(--rail) minmax(0, 1fr); height: 100%; }
-.rail { display: flex; flex-direction: column; border-right: 1px solid var(--border); min-height: 0; padding: 12px 8px 8px; gap: 12px; }
+.rail { position: relative; display: flex; flex-direction: column; border-right: 1px solid var(--border); min-height: 0; padding: 12px 8px 8px; gap: 12px; }
 .rail-mark { display: flex; align-items: center; gap: 10px; padding: 4px 8px 8px; color: var(--text-1); }
 .rail-mark .mark { color: var(--line-ink); flex: none; }
 .rail-mark b { display: block; font-size: 13px; font-weight: 600; line-height: 1.25; }
@@ -156,7 +156,10 @@ button, input, select, textarea, optgroup, option { font: inherit; letter-spacin
 .conn i { width: 2px; height: 10px; background: var(--verdict-match); display: block; }
 .conn[data-s="connecting"] i { background: var(--verdict-weak); animation: blink 1s steps(2) infinite; }
 .conn[data-s="retry"] i { background: var(--danger); animation: blink 1s steps(2) infinite; }
-.view { overflow: auto; min-height: 0; scrollbar-gutter: stable; }
+.conn[data-s="expired"] { color: var(--danger); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.conn[data-s="expired"] i { background: var(--danger); }
+/* position: relative：视图里所有绝对定位的元素（.sr 等）都以视图为准，不会把整个文档撑出窗口。 */
+.view { position: relative; overflow: auto; min-height: 0; scrollbar-gutter: stable; }
 .view-inner { padding: 20px; max-width: 1480px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
 /* 空着的占位块（错误提示、跳过提示、轮次标签）不占位置，否则每个都会多出一份间距。 */
 .view-inner > div:empty { display: none; }
@@ -174,6 +177,7 @@ button, input, select, textarea, optgroup, option { font: inherit; letter-spacin
   /* 窄窗口：文字收起，竖线换成圆点；文字在悬停提示里（title）。 */
   .conn span { display: none; }
   .conn i { width: 7px; height: 7px; border-radius: 50%; }
+  .conn[data-s="expired"] span { display: inline; }
 }
 
 /* ───────── 面板 ───────── */
@@ -253,8 +257,10 @@ button, input, select, textarea, optgroup, option { font: inherit; letter-spacin
 /* 主题刚切换的那一帧不做过渡：启动时从系统主题改正到已保存的主题，不该看到渐变。 */
 :root.theme-switching *, :root.theme-switching *::before, :root.theme-switching *::after { transition: none !important; }
 
-.switch { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; min-height: 28px; padding: 2px 0; }
-.switch input { position: absolute; opacity: 0; width: 30px; height: 18px; margin: 0; cursor: pointer; }
+/* 隐藏的 checkbox 必须相对开关本身定位：否则它会相对整个页面定位，目标多、页面长时跑到窗口之外，
+   点开关聚焦它时浏览器会把整个文档往下滚，页面只剩上半截（检测页目标多时点「共用一组提示词」就会这样）。 */
+.switch { position: relative; display: flex; align-items: flex-start; gap: 10px; cursor: pointer; min-height: 28px; padding: 2px 0; }
+.switch input { position: absolute; left: 0; top: 3px; opacity: 0; width: 30px; height: 18px; margin: 0; cursor: pointer; }
 .switch .track { flex: none; width: 30px; height: 18px; margin-top: 1px; border-radius: 9px; border: 1px solid var(--border-strong); background: var(--surface-2); position: relative; transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease); }
 .switch .track::after { content: ""; position: absolute; left: 2px; top: 2px; width: 12px; height: 12px; border-radius: 6px; background: var(--text-2); transition: transform var(--fast) var(--ease), background var(--fast) var(--ease); }
 .switch input:checked + .track { background: var(--accent); border-color: var(--accent); }

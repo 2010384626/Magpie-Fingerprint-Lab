@@ -25,6 +25,7 @@ const S = {
   "conn.connecting": ["连接中", "Connecting"],
   "conn.open": ["实时更新", "Live"],
   "conn.retry": ["重连中", "Reconnecting"],
+  "conn.expired": ["服务已重启，点此重新加载", "Service restarted, click to reload"],
 
   "common.cancel": ["取消", "Cancel"],
   "common.confirm": ["确定", "Confirm"],

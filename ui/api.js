@@ -1,16 +1,51 @@
 // HTTP 层：所有请求相对 document.baseURI（可能挂在反向代理的路径前缀下），带口令头。
+import { t } from "./i18n.js";
 
-function readKey() {
+// 口令和实例标识只在页面导航时写进 meta；服务每次启动都会换一个口令（#9）。
+function readSession() {
   const metas = document.querySelectorAll('meta[name="fplab-key"]');
   let key = "";
+  let instance = "";
   for (const meta of metas) {
     const value = meta.getAttribute("content") || "";
-    if (value) key = value;
+    if (value) {
+      key = value;
+      instance = meta.getAttribute("data-instance") || "";
+    }
   }
-  return key;
+  return { key, instance };
 }
 
-const KEY = readKey();
+const { key: KEY, instance: INSTANCE } = readSession();
+const EXPIRED_ERROR = "unauthorized: send the x-fplab-key header";
+
+// 服务重启后旧口令失效：只标记一次，交给页面决定自动重载还是提示手动重载。不重放任何请求。
+export let sessionExpired = false;
+let expireHandler = null;
+export function onSessionExpired(fn) {
+  expireHandler = fn;
+  if (sessionExpired) fn();
+}
+function expire() {
+  if (sessionExpired) return;
+  sessionExpired = true;
+  expireHandler?.();
+}
+
+// /api/ping 不要口令。只有新实例已成为主实例、且标识和本页不同，才算服务已重启；
+// 待命（starting / secondary）、ping 不通、代理不支持时都不下结论，照旧重连。
+export async function checkInstance() {
+  if (!INSTANCE || sessionExpired) return;
+  try {
+    const response = await fetch(urlOf("ping"), { cache: "no-store", signal: AbortSignal.timeout(4000) });
+    if (!response.ok) return;
+    const info = await response.json();
+    if (info?.service === "magpie-fingerprint-lab" && info.role === "primary" && typeof info.instance === "string" && info.instance && info.instance !== INSTANCE) expire();
+  } catch {
+    // 不确定就不动。
+  }
+}
+
 const BASE = new URL("api/", document.baseURI);
 
 export class ApiError extends Error {
@@ -33,6 +68,7 @@ function urlOf(path, query) {
 }
 
 export async function request(method, path, { body, query, signal } = {}) {
+  if (sessionExpired) throw new ApiError(t("conn.expired"), 401);
   const headers = { "x-fplab-key": KEY, accept: "application/json" };
   const init = { method, headers, signal, cache: "no-store" };
   if (body !== undefined) {
@@ -54,6 +90,11 @@ export async function request(method, path, { body, query, signal } = {}) {
     } catch {
       data = null;
     }
+  }
+  // 只认插件自己的口令错误，反向代理或其他接口的 401 照常报错。
+  if (response.status === 401 && data?.error === EXPIRED_ERROR) {
+    expire();
+    throw new ApiError(t("conn.expired"), 401);
   }
   if (!response.ok) throw new ApiError((data && data.error) || `HTTP ${response.status}`, response.status);
   return data;
@@ -159,7 +200,7 @@ export function connectEvents(onEvent, onStatus) {
   let watchdog = 0;
 
   const schedule = () => {
-    if (stopped) return;
+    if (stopped || sessionExpired) return;
     onStatus?.("retry");
     const wait = Math.min(15000, 500 * 2 ** Math.min(attempt, 5)) + Math.floor(Math.random() * 300);
     attempt += 1;
@@ -202,14 +243,21 @@ export function connectEvents(onEvent, onStatus) {
   }
 
   async function open() {
-    if (stopped) return;
+    if (stopped || sessionExpired) return;
     controller = new AbortController();
     try {
+      // 断线重连前先确认服务是不是换了实例，免得带着旧口令一直重试。
+      if (attempt > 0) await checkInstance();
+      if (stopped || sessionExpired) return;
       const response = await fetch(urlOf("events"), {
         headers: { "x-fplab-key": KEY, accept: "text/event-stream" },
         cache: "no-store",
         signal: controller.signal,
       });
+      if (response.status === 401) {
+        const body = await response.json().catch(() => null);
+        if (body?.error === EXPIRED_ERROR) return expire();
+      }
       if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
       attempt = 0;
       opens += 1;
@@ -237,9 +285,15 @@ export function connectEvents(onEvent, onStatus) {
     if (!stopped) schedule();
   }
 
+  // 后台标签页的定时器可能被冻结，重新可见时马上检查一次。
+  const resume = () => {
+    if (!document.hidden) checkInstance();
+  };
+  document.addEventListener("visibilitychange", resume);
   open();
   return () => {
     stopped = true;
+    document.removeEventListener("visibilitychange", resume);
     clearTimeout(timer);
     clearTimeout(watchdog);
     controller?.abort();
