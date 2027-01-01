@@ -4,6 +4,7 @@
 import { h, mount as fill } from "../dom.js";
 import { t, presetName } from "../i18n.js";
 import { api } from "../api.js";
+import { trackModel } from "../recovery.js";
 import { state, emit, providerById, presetById, upsert } from "../store.js";
 import { DEFAULT_CONFIG, normalizeConfig, configSummary, relTime, overridesFor, groupById, groupLabel, memberUsable, memberWhyNot, grayOffProviders } from "../format.js";
 import { button, combobox, select, segmented, field, toast, promptDialog, empty, keyControl, KEY_EACH } from "./ui.js";
@@ -166,6 +167,7 @@ export function targetPanel(draft, { onChange = () => {} } = {}) {
         render();
       },
     });
+    trackModel(target, modelBox);
     const modelField = field(t("detect.model"), modelBox, gateway ? t("detect.gatewayHint") : "");
     modelField.classList.add("wide");
     return h("div", { class: "target" }, h("div", { class: "target-row" },

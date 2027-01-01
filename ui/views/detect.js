@@ -2,6 +2,7 @@
 import { add, h, icon, mount as fill } from "../dom.js";
 import { t, presetName } from "../i18n.js";
 import { api } from "../api.js";
+import { restored, snapshotTargets, trackModel } from "../recovery.js";
 import { state, on, emit, setRun, isActive, providerById, presetById, upsert } from "../store.js";
 import { DEFAULT_CONFIG, normalizeConfig, configSummary, relTime, validSamples, overridesFor, fmtPct, sampleStatus, isLiveStatus, runKeyLabel,
   groupById, groupLabel, routingLabel, memberUsable, memberWhyNot, memberLabel, skipReason, protocolIssueOf, grayOffProviders } from "../format.js";
@@ -49,6 +50,11 @@ function defaultGroupTarget(groupId, onlyRef) {
   return { kind: "group", groupId: group?.id || "", refs };
 }
 
+export function snapshot() {
+  if (!draft.inited) return restored.detect;
+  return { ...snapshotTargets(draft), sharePrompts: draft.sharePrompts };
+}
+
 function initDraft() {
   if (draft.inited) return;
   draft.inited = true;
@@ -56,6 +62,7 @@ function initDraft() {
   draft.presetId = preset?.id || "";
   draft.config = normalizeConfig(preset?.config);
   draft.targets = [defaultTarget(state.params.provider)];
+  Object.assign(draft, restored.detect);
   adoptActive();
 }
 
@@ -329,6 +336,7 @@ export function mount(root, route) {
         renderTargets();
       },
     });
+    trackModel(target, modelBox);
     // 供应商 · 密钥 · 模型。密钥一栏：多把可选、一把只读、网关没有这一栏。
     const modelField = field(t("detect.model"), modelBox, gateway ? t("detect.gatewayHint") : "");
     modelField.classList.add("wide");

@@ -2,6 +2,7 @@
 import { add, h, icon, mount as fill } from "../dom.js";
 import { t, presetName, hasKey } from "../i18n.js";
 import { api } from "../api.js";
+import { restored, snapshotModel, snapshotTargets, trackModel } from "../recovery.js";
 import { state, on, providerById, presetById } from "../store.js";
 import { relTime, fmtFull, fmtTime, fmtDuration, apiLabel, apiShort, clientLabel } from "../format.js";
 import { button, combobox, select, field, tabs, toast, dialog, confirmDialog, empty, errorState, skeleton, statusBadge, keyControl } from "../components/ui.js";
@@ -74,10 +75,18 @@ async function fullRun(id, force = false) {
   return run;
 }
 
+export function snapshot() {
+  if (!draft.inited) return restored.caps;
+  const { tab, tests, options, records, gallery } = draft;
+  return { ...snapshotTargets(draft), tab, tests, options,
+    records: snapshotModel(records), gallery: snapshotModel(gallery) };
+}
+
 function initDraft() {
   if (draft.inited) return;
   draft.inited = true;
   initTargetDraft(draft);
+  Object.assign(draft, restored.caps);
 }
 
 /* ───────── 结果卡片 ───────── */
@@ -601,6 +610,7 @@ function recordsTab(root, offs) {
         changed();
       },
     });
+    trackModel(r, modelBox);
     const pick = (key, aria, all, options) => select({ aria, value: r[key], options: [{ value: "", label: all }, ...options], onChange: (v) => {
       r[key] = v;
       changed();
@@ -778,6 +788,7 @@ function galleryTab(root) {
         changed();
       },
     });
+    trackModel(g, modelBox);
     fill(filters,
       select({ aria: t("col.provider"), value: g.providerId, options: [{ value: "", label: t("filter.allProviders") }, ...state.providers.map((p) => ({ value: p.id, label: p.name }))], onChange: (v) => {
         g.providerId = v;

@@ -25,6 +25,10 @@ const S = {
   "conn.connecting": ["连接中", "Connecting"],
   "conn.open": ["实时更新", "Live"],
   "conn.retry": ["重连中", "Reconnecting"],
+  "conn.expired": ["本地服务连接已失效，请重新加载页面。", "The local service session has expired. Reload the page to reconnect."],
+  "conn.unsaved": ["连接已失效，请先复制未保存的内容再重新加载。", "Connection lost. Copy your unsaved changes before reloading."],
+  "conn.reload": ["重新加载", "Reload"],
+  "conn.interrupted": ["已重新连接。上次操作未确认，请先检查结果再重试。", "Reconnected. Your last action wasn’t confirmed. Check the result before trying again."],
 
   "common.cancel": ["取消", "Cancel"],
   "common.confirm": ["确定", "Confirm"],
