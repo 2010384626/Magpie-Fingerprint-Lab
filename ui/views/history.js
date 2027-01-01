@@ -2,7 +2,6 @@
 import { add, h, icon, mount as fill } from "../dom.js";
 import { t, presetName } from "../i18n.js";
 import { api } from "../api.js";
-import { restored, snapshotModel, trackModel } from "../recovery.js";
 import { requestPrompts } from "../actions.js";
 import { state, on, setRun, isActive, providerById } from "../store.js";
 import { lineField, ticks, binCounts } from "../linefield.js";
@@ -18,12 +17,7 @@ import { sampleCard } from "../components/sample.js";
 import { resultPanel, rankingList, exportRuns, protocolNotice } from "../components/result.js";
 
 const PAGE = 100;
-const ui = { providerId: "", keyId: "", model: "", groupId: "", memberRef: "", verdict: "", origin: "", range: { kind: "all" }, trend: false, ...restored.history, selected: new Set() };
-
-export function snapshot() {
-  const { selected, ...filters } = snapshotModel(ui);
-  return filters;
-}
+const ui = { providerId: "", keyId: "", model: "", groupId: "", memberRef: "", verdict: "", origin: "", range: { kind: "all" }, trend: false, selected: new Set() };
 
 const navigate = (hash) => {
   location.hash = hash;
@@ -177,7 +171,6 @@ function listView(root, route) {
         changed();
       },
     });
-    trackModel(ui, modelBox);
     fill(rangeSlot, dateRange({ value: ui.range, onChange: (next) => {
       ui.range = next;
       changed();

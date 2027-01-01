@@ -1,18 +1,16 @@
 // HTTP 层：所有请求相对 document.baseURI（可能挂在反向代理的路径前缀下），带口令头。
 
-import { emit } from "./store.js";
-import { t } from "./i18n.js";
-
-function readSession() {
+function readKey() {
   const metas = document.querySelectorAll('meta[name="fplab-key"]');
-  for (const meta of [...metas].reverse()) {
-    const key = meta.getAttribute("content");
-    if (key) return { key, instance: meta.dataset.instance };
+  let key = "";
+  for (const meta of metas) {
+    const value = meta.getAttribute("content") || "";
+    if (value) key = value;
   }
-  return {};
+  return key;
 }
 
-const { key: KEY = "", instance: INSTANCE } = readSession();
+const KEY = readKey();
 const BASE = new URL("api/", document.baseURI);
 
 export class ApiError extends Error {
@@ -34,76 +32,21 @@ function urlOf(path, query) {
   return url;
 }
 
-// 事件流断线时先用公开的实例标识确认服务是否重启，避免带旧口令重连。
-export let sessionExpired = false;
-let restartCheck = null;
-let waitingForPrimary = false;
-let pendingWrites = 0;
-let lostWrite = false;
-
-function expire(instance) {
-  if (sessionExpired) return;
-  sessionExpired = true;
-  emit("sessionExpired", { instance, interrupted: pendingWrites > 0 || lostWrite });
-}
-
-async function checkRestart(signal) {
-  const response = await fetch(urlOf("ping"), { cache: "no-store", signal });
-  if (!response.ok) return;
-  const info = await response.json().catch(() => null);
-  if (signal.aborted || info?.service !== "magpie-fingerprint-lab" || typeof info.instance !== "string" || !info.instance) return;
-  // ping 在启动完成前就会响应；两次探测之间也不能带旧口令发送业务请求。
-  if (info.role === "starting" || info.role === "secondary") {
-    waitingForPrimary = true;
-    return;
-  }
-  if (info.role !== "primary") return;
-  waitingForPrimary = false;
-  if (info.instance !== INSTANCE) expire(info.instance);
-  else lostWrite = false; // 原实例仍在，之前的网络错误不应在下一次无关的重启时提示。
-}
-
-// 普通请求可能比事件流先发现失效。不能把反向代理或其他接口的 401 当成重启。
-function checkSession(status, data) {
-  if (status !== 401 || data?.error !== "unauthorized: send the x-fplab-key header") return false;
-  expire();
-  return true;
-}
-
-export async function request(method, path, options) {
-  // 只记是否有未确认的操作，不保存请求内容或重放请求。取题和画廊查询也使用 POST。
-  const write = method !== "GET" && path !== "challenges" && path !== "caps/gallery";
-  if (write) pendingWrites++;
-  try {
-    return await send(method, path, options);
-  } catch (error) {
-    // 请求先断开、随后才发现重启时，写入可能已经生效。只记标志，不重发。
-    if (write && error?.status === 0) lostWrite = true;
-    throw error;
-  } finally {
-    if (write) pendingWrites--;
-  }
-}
-
-async function send(method, path, { body, query, signal } = {}) {
-  // 唤醒页面时轮询和用户操作可能同时到达，等正在进行的检查，不额外发 ping。
-  if (restartCheck) await restartCheck;
-  if (sessionExpired) throw new ApiError(t("conn.expired"), 401);
-  if (waitingForPrimary) throw new ApiError(t("conn.retry"), 503);
+export async function request(method, path, { body, query, signal } = {}) {
   const headers = { "x-fplab-key": KEY, accept: "application/json" };
   const init = { method, headers, signal, cache: "no-store" };
   if (body !== undefined) {
     headers["content-type"] = "application/json";
     init.body = JSON.stringify(body);
   }
-  let response, text;
+  let response;
   try {
     response = await fetch(urlOf(path, query), init);
-    text = await response.text();
   } catch (error) {
     if (error?.name === "AbortError") throw error;
     throw new ApiError("network", 0);
   }
+  const text = await response.text();
   let data = null;
   if (text) {
     try {
@@ -112,7 +55,6 @@ async function send(method, path, { body, query, signal } = {}) {
       data = null;
     }
   }
-  if (checkSession(response.status, data)) throw new ApiError(t("conn.expired"), 401);
   if (!response.ok) throw new ApiError((data && data.error) || `HTTP ${response.status}`, response.status);
   return data;
 }
@@ -217,7 +159,7 @@ export function connectEvents(onEvent, onStatus) {
   let watchdog = 0;
 
   const schedule = () => {
-    if (stopped || sessionExpired) return;
+    if (stopped) return;
     onStatus?.("retry");
     const wait = Math.min(15000, 500 * 2 ** Math.min(attempt, 5)) + Math.floor(Math.random() * 300);
     attempt += 1;
@@ -259,40 +201,15 @@ export function connectEvents(onEvent, onStatus) {
     }
   }
 
-  // 重连与重新显示页面共用一次检查。代理不支持 ping 时仍按原方式重连。
-  let probe = null;
-  const probeRestart = () => {
-    if (!INSTANCE || stopped || sessionExpired) return;
-    if (probe) return restartCheck;
-    const current = new AbortController();
-    probe = current;
-    const timeout = setTimeout(() => current.abort(), 4000);
-    const pending = checkRestart(current.signal).catch(() => {}).finally(() => {
-      clearTimeout(timeout);
-      if (restartCheck === pending) restartCheck = null;
-      probe = null;
-    });
-    restartCheck = pending;
-    return pending;
-  };
-
   async function open() {
-    if (stopped || sessionExpired) return;
+    if (stopped) return;
     controller = new AbortController();
     try {
-      if (attempt > 0) await probeRestart();
-      if (stopped || sessionExpired) return;
-      if (waitingForPrimary) return schedule();
       const response = await fetch(urlOf("events"), {
         headers: { "x-fplab-key": KEY, accept: "text/event-stream" },
         cache: "no-store",
         signal: controller.signal,
       });
-      if (stopped || sessionExpired) return;
-      if (response.status === 401) {
-        const error = await response.json();
-        if (stopped || sessionExpired || checkSession(401, error)) return;
-      }
       if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
       attempt = 0;
       opens += 1;
@@ -320,20 +237,9 @@ export function connectEvents(onEvent, onStatus) {
     if (!stopped) schedule();
   }
 
-  // 后台标签页的定时器可能被冻结；重新可见时不用等 SSE 看门狗超时。
-  const page = document;
-  const resume = async () => {
-    if (page.hidden) return;
-    await probeRestart();
-    // 旧连接可能还挂着。中止它，让原来的退避重连继续检查主实例。
-    if (!stopped && waitingForPrimary) controller?.abort();
-  };
-  page.addEventListener("visibilitychange", resume);
   open();
   return () => {
     stopped = true;
-    page.removeEventListener("visibilitychange", resume);
-    probe?.abort();
     clearTimeout(timer);
     clearTimeout(watchdog);
     controller?.abort();
